@@ -1,6 +1,7 @@
 import { DateTime, Duration } from 'luxon'
 import { describe, expect, it } from 'vitest'
 import { toJsonataNative } from '../functions/toJsonataNative'
+import trutoJsonata from '../index'
 import { evalTruto } from './helpers/jsonataEval'
 
 // JSONata 2.0 read every member of a native value, own or inherited, and saw
@@ -203,8 +204,8 @@ describe('binary results read like the native ArrayBuffer and Blob', () => {
 })
 
 describe('binary input keeps its input shape', () => {
-  // Only values Truto functions return change; what the caller passes in, and
-  // a Response body read in the expression, read as before.
+  // Natives the caller passes in, frozen or not, and a Response body read in
+  // the expression, read as JSONata 2.0 read them.
   const input = () => ({
     ab: Object.freeze(new TextEncoder().encode('hello').buffer),
     file: Object.freeze(new File(['hello'], 'a.txt', { type: 'text/plain' })),
@@ -213,17 +214,15 @@ describe('binary input keeps its input shape', () => {
 
   it('reads a frozen ArrayBuffer, a frozen File and a Response body', async () => {
     expect(await evalTruto('ab.byteLength', input())).toBe(5)
-    expect(await evalTruto('ab ? 1 : 0', input())).toBe(1)
-    expect(await evalTruto('"" & ab', input())).toBe(
-      '{"byteLength":5,"slice":""}'
-    )
-    expect(await evalTruto('$type(ab.transfer)', input())).toBeUndefined()
+    expect(await evalTruto('ab ? 1 : 0', input())).toBe(0)
+    expect(await evalTruto('"" & ab', input())).toBe('{}')
+    expect(await evalTruto('$type(ab.transfer)', input())).toBe('function')
     expect(await evalTruto('file.name', input())).toBe('a.txt')
     expect(await evalTruto('file.size', input())).toBe(5)
     expect(
       await evalTruto('resp.arrayBuffer().byteLength', input())
     ).toBe(9)
-    expect(await evalTruto('resp.blob() ? 1 : 0', input())).toBe(1)
+    expect(await evalTruto('resp.blob() ? 1 : 0', input())).toBe(0)
   })
 })
 
@@ -363,5 +362,122 @@ describe('Truto functions get a lambda as 2.0 passed it', () => {
     expect(await evalTruto(expr, data)).toContain('<a>1</a>')
     data.a = 2
     expect(await evalTruto(expr, data)).toContain('<a>2</a>')
+  })
+})
+
+describe('natives the caller passes in read like JSONata 2.0', () => {
+  class WithGetter {
+    constructor(private v: string) {}
+    get value() {
+      return this.v
+    }
+  }
+  const input = () => ({
+    d: new Date('2024-01-15T10:30:30.123Z'),
+    blob: new Blob(['hello'], { type: 'text/plain' }),
+    ab: new TextEncoder().encode('hello').buffer,
+    map: new Map([['a', 1]]),
+    headers: new Headers({ 'x-a': '1' }),
+    params: new URLSearchParams('a=1&b=2'),
+    url: new URL('https://a.example/p?page=1'),
+    err: new Error('boom'),
+    proto: Object.assign(Object.create({ inherited: 'via-proto' }), {
+      mine: 1,
+    }),
+    getter: new WithGetter('via-getter'),
+  })
+
+  it('calls the methods and reads the members their class defines', async () => {
+    expect(await evalTruto('d.getUTCHours()', input())).toBe(10)
+    expect(await evalTruto('d.toJSON()', input())).toBe(
+      '2024-01-15T10:30:30.123Z'
+    )
+    expect(await evalTruto('$type(d.setTime)', input())).toBe('function')
+    expect(await evalTruto('blob.text()', input())).toBe('hello')
+    expect(await evalTruto('blob.slice(1).size', input())).toBe(4)
+    expect(await evalTruto('blob.arrayBuffer().byteLength', input())).toBe(5)
+    expect(await evalTruto('ab.slice(1).byteLength', input())).toBe(4)
+    expect(await evalTruto('ab.resizable', input())).toBe(false)
+    expect(await evalTruto('map.get("a")', input())).toBe(1)
+    expect(await evalTruto('map.size', input())).toBe(1)
+    expect(await evalTruto('headers.get("x-a")', input())).toBe('1')
+    expect(await evalTruto('params.getAll("a")', input())).toEqual(['1'])
+    expect(await evalTruto('url.searchParams.get("page")', input())).toBe('1')
+    expect(await evalTruto('err.name & ": " & err.message', input())).toBe(
+      'Error: boom'
+    )
+    expect(await evalTruto('proto.inherited', input())).toBe('via-proto')
+    expect(await evalTruto('getter.value', input())).toBe('via-getter')
+  })
+
+  it('lists, tests and prints only their own keys', async () => {
+    expect(await evalTruto('$count(url.*)', input())).toBe(0)
+    expect(await evalTruto('url ? 1 : 0', input())).toBe(0)
+    expect(await evalTruto('headers ? 1 : 0', input())).toBe(0)
+    expect(await evalTruto('$string(headers)', input())).toBe('{}')
+    expect(await evalTruto('"" & blob', input())).toBe('{}')
+    expect(await evalTruto('$keys(proto)', input())).toBe('mine')
+    expect(await evalTruto('headers."x-a"', input())).toBeUndefined()
+  })
+
+  it('walks inherited keys in $each, $sift, $merge and $spread', async () => {
+    expect([
+      ...((await evalTruto(
+        '$each(proto, function($v, $k){ $k })',
+        input()
+      )) as string[]),
+    ]).toEqual(['mine', 'inherited'])
+    expect(await evalTruto('$merge([proto])', input())).toEqual({
+      mine: 1,
+      inherited: 'via-proto',
+    })
+    expect([
+      ...((await evalTruto('$merge([blob]) ~> $keys', input())) as string[]),
+    ]).toEqual([
+      'type',
+      'size',
+      'slice',
+      'arrayBuffer',
+      'text',
+      'bytes',
+      'stream',
+    ])
+  })
+
+  it('binds inherited bindings', async () => {
+    const bindings = Object.assign(Object.create({ inherited: 'via-proto' }), {
+      mine: 1,
+    })
+    expect(
+      await trutoJsonata('$inherited & $string($mine)').evaluate({}, bindings)
+    ).toBe('via-proto1')
+  })
+
+  it('leaves the natives working for host code after the evaluate', async () => {
+    const value = input()
+    await evalTruto('[blob.text(), d.getUTCHours(), ab.byteLength]', value)
+    const stream = value.blob.stream()
+    expect(stream).toBeInstanceOf(ReadableStream)
+    const chunk = await stream.getReader().read()
+    expect(new TextDecoder().decode(chunk.value)).toBe('hello')
+    const buffer = await value.blob.arrayBuffer()
+    expect(buffer).toBeInstanceOf(ArrayBuffer)
+    expect(new TextDecoder().decode(buffer)).toBe('hello')
+    expect(value.blob.slice(1)).toBeInstanceOf(Blob)
+    expect(value.d.getUTCHours()).toBe(10)
+    expect(value.ab.slice(1)).toBeInstanceOf(ArrayBuffer)
+    expect(Object.keys(value.blob)).toEqual([])
+  })
+
+  it('hands the caller and Truto functions the natives themselves', async () => {
+    const value = input()
+    const out = (await evalTruto('{"u": url, "m": map, "e": err}', value)) as {
+      u: unknown
+      m: unknown
+      e: unknown
+    }
+    expect(out.u).toBe(value.url)
+    expect(out.m).toBe(value.map)
+    expect(out.e).toBe(value.err)
   })
 })

@@ -5,6 +5,26 @@ import mirrorNativeInput from './functions/mirrorNativeInput'
 
 type EvaluateCallback = (err: unknown, value: unknown) => void
 
+// JSONata 2.0 bound every for..in key of `bindings`, inherited ones too;
+// 2.2 binds own keys only. Hand 2.2 a plain object of the 2.0 keys.
+function bindingsRecord(
+  bindings: Record<string, unknown>
+): Record<string, unknown> {
+  if (!bindings || typeof bindings !== 'object') return bindings
+  const proto = Object.getPrototypeOf(bindings)
+  if (proto === Object.prototype || proto === null) return bindings
+  const record: Record<string, unknown> = {}
+  for (const key in bindings) {
+    Object.defineProperty(record, key, {
+      value: bindings[key],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  return record
+}
+
 export default function trutoJsonata(expression: string): Expression {
   const expr = registerJsonataExtensions(jsonata(expression))
   const evaluate = expr.evaluate.bind(expr)
@@ -22,7 +42,9 @@ export default function trutoJsonata(expression: string): Expression {
   ): Promise<unknown> | void {
     const safeInput = mirrorNativeInput(input)
     const safeBindings =
-      bindings === undefined ? undefined : mirrorNativeInput(bindings)
+      bindings === undefined
+        ? undefined
+        : mirrorNativeInput(bindingsRecord(bindings))
     if (typeof callback === 'function') {
       const result = evaluate(
         safeInput,

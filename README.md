@@ -130,24 +130,29 @@ boundary) changed two things that matter when native values (`URL`, `Response`,
 
 The default entrypoint handles both for you. **`trutoJsonata(expr).evaluate(input, bindings)`** transparently:
 
-- **mirrors native inputs** on the way in, so expressions can read
-  `url.pathname`, `response.status`, `body.file.name`, `buffer.byteLength`,
-  `started_at.toISOString()`, `stream.locked`, etc. (deep and cycle-safe —
-  natives nested in the input
+- **mirrors native inputs** on the way in, so expressions read them as
+  JSONata 2.0 did: `url.pathname`, `response.status`,
+  `response.headers.get("link")`, `body.file.text()`, `buffer.byteLength`,
+  `started_at.getHours()`, `map.get("a")`, `stream.locked`, etc. Only a
+  native's own keys are listed, tested or printed (`$keys`, `? :`,
+  `$string`), as before. Deep and cycle-safe — natives nested in the input
   object/array are handled; the input is not mutated except for in-place,
-  non-destructive stamping of `Blob`/`File`/`ArrayBuffer`/`Date`; typed arrays
-  and `DataView` are cloned before stamping; `URL`/`Response`/`ReadableStream`
-  are swapped for readable mirrors; frozen native values use a wrapper or
-  same-type clone), and
+  non-destructive stamping of `Blob`/`File`/`ArrayBuffer`/`Date` members;
+  typed arrays and `DataView` are cloned before stamping; `ReadableStream`
+  and every other class instance (`URL`, `Response`, `Headers`, `Map`,
+  `Error`, …) are swapped for readable wrappers; frozen native values use a
+  wrapper or same-type clone. Bindings bind inherited keys too, as in 2.0.
+  And
 - **unwraps native results** on the way out, so callers get back real
   `ArrayBuffer`/`Blob`/`URL`/`Response`/`ReadableStream`/`DateTime` instances
   that satisfy `instanceof` and retain their host behavior; cloneable native
   types and serialization continue to work as they did before 3.x.
 
-The boundary also restores two observable 2.0.1 contracts changed upstream:
-`$string()` keeps the former 15-significant-digit numeric formatting, and
-expression-created objects leave `evaluate()` with `Object.prototype` (rather
-than JSONata 2.2's internal null prototype). Prototype access remains blocked
+The boundary also restores observable 2.0.1 contracts changed upstream:
+numbers keep the former 15-significant-digit text, a function value is true in
+a condition (as any non-empty object was), and expression-created objects
+leave `evaluate()` with `Object.prototype` (rather than JSONata 2.2's internal
+null prototype). Prototype access remains blocked
 *inside* JSONata as required by the 2.2 security fixes.
 
 CI runs a differential compatibility suite against the published

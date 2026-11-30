@@ -232,8 +232,10 @@ function effectiveBoolean(arg: unknown): boolean {
 // The keys 2.0's builtin $each and $sift walked, with for..in. On a native
 // that also reaches the enumerable members its prototype defines (a Blob's
 // size and type, a URL's href, a stream's getReader, …). A native wrapper
-// lists only the native's own keys, so walk the native itself.
-function walksNative(obj: object): boolean {
+// lists only the native's own keys, so walk the native itself. A real native
+// from the input (Blob, Date, …) has its members stamped as hidden own
+// properties, which would hide them from for..in, so walk its prototype.
+function isWrapper(obj: object): boolean {
   return (
     NATIVE_OBJECT in obj ||
     NATIVE_READABLE_STREAM in obj ||
@@ -241,10 +243,28 @@ function walksNative(obj: object): boolean {
   )
 }
 
+function isClassInstance(obj: object): boolean {
+  if (Array.isArray(obj)) return false
+  const proto = Object.getPrototypeOf(obj)
+  return proto !== null && proto !== Object.prototype
+}
+
+function walksNative(obj: object): boolean {
+  return isWrapper(obj) || isClassInstance(obj)
+}
+
 function forInKeys(obj: object): string[] {
-  if (!walksNative(obj)) return Object.keys(obj)
-  const keys: string[] = []
-  for (const key in unwrapNative(obj) as object) keys.push(key)
+  if (isWrapper(obj)) {
+    const keys: string[] = []
+    for (const key in unwrapNative(obj) as object) keys.push(key)
+    return keys
+  }
+  const keys = Object.keys(obj)
+  if (!isClassInstance(obj)) return keys
+  const own = new Set(keys)
+  for (const key in Object.getPrototypeOf(obj)) {
+    if (!own.has(key)) keys.push(key)
+  }
   return keys
 }
 

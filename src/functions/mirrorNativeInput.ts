@@ -2,10 +2,9 @@ import { isArray, isDate, isPlainObject } from 'lodash-es'
 import { DateTime } from 'luxon'
 import jsonataSafeResponse from './jsonataSafeResponse'
 import { toJsonataUrl } from './parseUrl'
-import { toInputArrayBuffer, toInputBlob } from './inputBinaryWrappers'
 import { toJsonataDateTime } from './toJsonataDateTime'
 import { originalLambda } from './toHostArg'
-import { existingJsonataNative } from './toJsonataNative'
+import { existingJsonataNative, toJsonataNative } from './toJsonataNative'
 import { toJsonataReadableStream } from './toJsonataReadableStream'
 import { unwrapNative } from './unwrapNative'
 
@@ -58,17 +57,71 @@ function stampNativeInstance(node: Blob | ArrayBuffer): unknown {
   if (!readable) {
     // Do not mark STAMPED on a failed stamp — otherwise a later evaluate with
     // the same Workers ArrayBuffer would skip the wrapper fallback and stay
-    // unreadable.
-    if (node instanceof ArrayBuffer) return toInputArrayBuffer(node)
-    return toInputBlob(
-      node,
-      typeof File !== 'undefined' && node instanceof File
-        ? { name: node.name, lastModified: node.lastModified }
-        : undefined
-    )
+    // unreadable. The wrapper reads like the native did in JSONata 2.0.
+    return toJsonataNative(node)
   }
+  stampProtoMembers(node)
   markStamped(node)
   return node
+}
+
+// A stamped method's result. Host code calls these methods too (fetch reads a
+// Blob body with stream()), so it must stay the very native the method gave:
+// a Blob or ArrayBuffer only gets its members stamped in place, so that
+// `blob.slice(1).size` and `blob.arrayBuffer().byteLength` read in an
+// expression; anything else is returned as it is.
+function stampResult(result: unknown): unknown {
+  if (result instanceof Promise) return result.then(stampResult)
+  if (result instanceof Blob || result instanceof ArrayBuffer) {
+    stampNativeInstance(result)
+  }
+  return result
+}
+
+// JSONata 2.0 read every member a native's prototype defines (`date.getHours()`,
+// `blob.text()`, `buf.maxByteLength`). Stamp each one the native does not
+// already have as its own: methods run on the native, getters stay live.
+// Non-enumerable, so `$keys`, `.*` and `$string` see what they saw before.
+// The native stays a plain native for host code: same results, same errors.
+function stampProtoMembers(target: object) {
+  for (
+    let proto = Object.getPrototypeOf(target);
+    proto && proto !== Object.prototype;
+    proto = Object.getPrototypeOf(proto)
+  ) {
+    for (const name of Object.getOwnPropertyNames(proto)) {
+      if (
+        name === 'constructor' ||
+        Object.prototype.hasOwnProperty.call(target, name)
+      ) {
+        continue
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(proto, name)
+      try {
+        if (descriptor?.get) {
+          const get = descriptor.get
+          Object.defineProperty(target, name, {
+            get: () => stampResult(get.call(target)),
+            enumerable: false,
+            configurable: true,
+          })
+        } else if (typeof descriptor?.value === 'function') {
+          const method = descriptor.value as (...args: unknown[]) => unknown
+          Object.defineProperty(target, name, {
+            value: (...args: unknown[]) =>
+              stampResult(
+                Reflect.apply(method, target, args.map(unwrapNative))
+              ),
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          })
+        }
+      } catch {
+        // a native that will not take the member: leave it unread
+      }
+    }
+  }
 }
 
 function cloneArrayBufferView(view: ArrayBufferView): ArrayBufferView {
@@ -129,8 +182,8 @@ function stampArrayBufferView(view: ArrayBufferView): ArrayBufferView {
   return target
 }
 
-// Host `new Date()` (e.g. sync_job_run.started_at) — stamp methods as own props
-// so JSONata 2.2 can call them, but keep the real Date (unlike URL/Response
+// Host `new Date()` (e.g. sync_job_run.started_at) — stamp every Date method
+// as an own prop so JSONata 2.2 can call it, but keep the real Date (unlike URL/Response
 // wrappers). That preserves instanceof / lodash isDate for $jsonToParquet and
 // other custom functions that receive the value mid-expression.
 function stampDateInstance(date: Date): Date {
@@ -140,23 +193,7 @@ function stampDateInstance(date: Date): Date {
   // Frozen/sealed host Dates cannot receive own methods. Clone only in that
   // exceptional case so the expression still receives a real Date.
   const target = Object.isExtensible(date) ? date : new Date(date.getTime())
-  const methods = [
-    'toISOString',
-    'getTime',
-    'getFullYear',
-    'getMonth',
-    'getDate',
-    'getUTCFullYear',
-    'getUTCMonth',
-    'getUTCDate',
-    'getUTCHours',
-    'getUTCMinutes',
-    'getUTCSeconds',
-    'getUTCMilliseconds',
-  ] as const
-  for (const name of methods) {
-    stampOwnProp(target, name, target[name].bind(target))
-  }
+  stampProtoMembers(target)
   markStamped(target)
   return target
 }
@@ -176,14 +213,15 @@ type Walk = {
 
 /**
  * Make native inputs readable by JSONata 2.2 expressions (which only see own
- * properties): stamp Blob/File/ArrayBuffer/Date in place where possible, and
- * mirror URL/Response/ReadableStream. Frozen values fall back to wrappers or a
- * same-type Date clone. Traversal is cycle-safe and copy-on-write; already-safe
- * wrappers and unrelated opaque host objects are left alone.
+ * properties): stamp Blob/File/ArrayBuffer/Date in place where possible, wrap
+ * ReadableStream, and give every other class instance a toJsonataNative
+ * wrapper. Frozen values fall back to wrappers or a same-type Date clone.
+ * Traversal is cycle-safe and copy-on-write; already-safe wrappers are left
+ * alone.
  *
  * `reuseWrappers` is for a Truto function's result: a native it got unwrapped
- * (see toHostArg) goes back into the wrapper it came out of. Input never
- * takes it, so caller-passed values keep the input shapes above.
+ * (see toHostArg) goes back into the wrapper it came out of, and URL/Response
+ * keep their older wrappers. Input never takes it.
  */
 function mirrorNativeInput<T>(value: T, reuseWrappers = false): T {
   if (!value || typeof value !== 'object') return value
@@ -257,12 +295,6 @@ function mirrorNativeInputInner(value: unknown, walk: Walk): unknown {
   if (DateTime.isDateTime(value)) {
     return toJsonataDateTime(value)
   }
-  if (value instanceof URL) {
-    return toJsonataUrl(value)
-  }
-  if (typeof Response !== 'undefined' && value instanceof Response) {
-    return jsonataSafeResponse(value)
-  }
   if (
     typeof ReadableStream !== 'undefined' &&
     value instanceof ReadableStream
@@ -274,7 +306,21 @@ function mirrorNativeInputInner(value: unknown, walk: Walk): unknown {
     if (unwrapNative(value) !== value) return value
     return mirrorRecord(value as Record<string, unknown>, walk)
   }
-  return value
+  if (walk.reuseWrappers) {
+    // a Truto function's result keeps the shapes it always had
+    if (value instanceof URL) return toJsonataUrl(value)
+    if (typeof Response !== 'undefined' && value instanceof Response) {
+      return jsonataSafeResponse(value)
+    }
+    return value
+  }
+  // Any other class instance in the input (URL, Response, Headers, Map,
+  // URLSearchParams, Error, an object with its own prototype, …): a wrapper
+  // that reads like the native did in JSONata 2.0. It lists the native's own
+  // keys and answers every member its prototype defines. Truto functions
+  // and the caller get the native back.
+  if (value instanceof Promise) return value
+  return toJsonataNative(value as object)
 }
 
 function mirrorRecord(record: Record<string, unknown>, walk: Walk): unknown {

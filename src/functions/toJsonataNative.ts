@@ -1,5 +1,6 @@
 import { DateTime, Duration, Interval } from 'luxon'
 import deepUnwrapNative from './deepUnwrapNative'
+import { toJsonataReadableStream } from './toJsonataReadableStream'
 import {
   NATIVE_ARRAY_BUFFER,
   NATIVE_BLOB,
@@ -142,6 +143,12 @@ function safeValue(value: unknown, seen?: Map<object, unknown>): unknown {
   if (NATIVE_OBJECT in value) return value // already a wrapper
   if (isPrototypeObject(value)) return undefined
   if (value instanceof Promise) return value.then(v => safeValue(v))
+  if (
+    typeof ReadableStream !== 'undefined' &&
+    value instanceof ReadableStream
+  ) {
+    return toJsonataReadableStream(value) // as a stream in the input reads
+  }
   if (!isPlain(value)) return toJsonataNative(value)
   if (seen) return copyPlain(value, seen)
   // plain data is almost always clean: copy only when something must change

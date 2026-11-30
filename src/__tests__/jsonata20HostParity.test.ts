@@ -6,7 +6,7 @@ import { toJsonataDateTime } from '../functions/toJsonataDateTime'
 import deepUnwrapNative from '../functions/deepUnwrapNative'
 import toHostArg from '../functions/toHostArg'
 import { evalTruto } from './helpers/jsonataEval'
-import { patchJsonata } from '../../scripts/jsonata20NumberText'
+import { patchJsonata } from '../../scripts/jsonata20Patches'
 
 const ISO = '2024-03-10T12:34:56Z'
 
@@ -308,7 +308,7 @@ describe('cyclic values that change', () => {
 
 // JSONata 2.2 changed these builtins. Expressions written for 2.0 rely on the
 // old results, so the builds and these tests run a patched jsonata (see
-// scripts/jsonata20NumberText.ts) and a 2.0 $toMillis.
+// scripts/jsonata20Patches.ts) and a 2.0 $toMillis.
 describe('jsonata builtins behave as in 2.0', () => {
   const run = (expr: string, input: unknown = {}) =>
     trutoJsonata(expr).evaluate(input)
@@ -327,6 +327,21 @@ describe('jsonata builtins behave as in 2.0', () => {
       a: 1234567890123460,
       b: 1,
     })
+  })
+
+  it('a function value is true, as any non-empty object', async () => {
+    expect(await run('($f := function($x){$x}; $f ? "y" : "n")')).toBe('y')
+    expect(await run('$string ? "y" : "n"')).toBe('y')
+    expect(await run('$substring(?, 0, 1) and true')).toBe(true)
+    const list = async (expr: string) => [...((await run(expr)) as number[])]
+    expect(await list('($f := function($x){$x}; [1,2,3][$f])')).toEqual([
+      1, 2, 3,
+    ])
+    expect(
+      await list('$filter([1,2], function($v){ function($x){$x} })')
+    ).toEqual([1, 2])
+    // $boolean and $not checked their argument first, in 2.0 too
+    expect(await run('$boolean(function($x){1})')).toBe(false)
   })
 
   it('the build patch fails loudly if jsonata moves the line', () => {

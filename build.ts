@@ -1,6 +1,6 @@
 import type { BunPlugin } from 'bun'
 import pkg from './package.json'
-import { JSONATA_FILE, patchJsonata } from './scripts/jsonata20NumberText'
+import { JSONATA_FILE, patchJsonata } from './scripts/jsonata20Patches'
 
 const PRESETS = [
   'core',
@@ -12,9 +12,9 @@ const PRESETS = [
 ]
 const presetEntrypoints = PRESETS.map(n => `src/presets/${n}.ts`)
 
-// Every build bundles a patched jsonata (see scripts/jsonata20NumberText.ts).
-const jsonata20NumberText: BunPlugin = {
-  name: 'jsonata-2.0-number-text',
+// Every build bundles a patched jsonata (see scripts/jsonata20Patches.ts).
+const jsonata20Patches: BunPlugin = {
+  name: 'jsonata-2.0-patches',
   setup(build) {
     build.onLoad({ filter: JSONATA_FILE }, async ({ path }) => ({
       contents: patchJsonata(await Bun.file(path).text()),
@@ -35,7 +35,7 @@ await Bun.build({
   format: 'cjs',
   sourcemap: 'external',
   naming: '[dir]/[name].cjs',
-  plugins: [jsonata20NumberText],
+  plugins: [jsonata20Patches],
 })
 
 // ESM: every package stays external except jsonata, which is bundled so it
@@ -51,7 +51,7 @@ await Bun.build({
   format: 'esm',
   sourcemap: 'external',
   external,
-  plugins: [jsonata20NumberText],
+  plugins: [jsonata20Patches],
 })
 
 // Browser: bundles all deps inline (no packages:'external') so the output
@@ -65,17 +65,26 @@ await Bun.build({
   format: 'esm',
   target: 'browser',
   sourcemap: 'external',
-  plugins: [jsonata20NumberText],
+  plugins: [jsonata20Patches],
 })
 
-// Fail the build if any output still has jsonata 2.2's number text.
+// Fail the build if any output still has jsonata 2.2's number text or
+// function truthiness.
 for (const file of [
   'dist/cjs/index.cjs',
   'dist/esm/index.js',
   'dist/browser/index.js',
 ]) {
-  if ((await Bun.file(file).text()).includes('!Number.isInteger(val) ?')) {
+  const text = await Bun.file(file).text()
+  if (text.includes('!Number.isInteger(val) ?')) {
     throw new Error(`${file} has unpatched jsonata number text`)
+  }
+  if (
+    /typeof arg === "object" && !isFunction\d*\(arg\)\) \{\s+if \(utils\d*\.keys\(arg\)\.length > 0\)/.test(
+      text
+    )
+  ) {
+    throw new Error(`${file} has unpatched jsonata function truthiness`)
   }
 }
 

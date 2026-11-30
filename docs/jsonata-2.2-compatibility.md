@@ -20,15 +20,19 @@ host boundary.
 | Wildcards no longer unwrap function objects        | Keep the security fix. Ordinary wildcard behavior is checked against 2.0.1.                                     |
 | `$append` enforces sequence guardrails             | Keep the resource limit. Ordinary `$append` behavior is checked against 2.0.1.                                  |
 | `_jsonata_*` internal object flags are reserved    | Keep the security fix.                                                                                          |
+| A function value is false in a condition          | Patched back to 2.0: a function value is true, as any non-empty object.                                         |
 
 ## Truto host boundary
 
-The default entrypoint mirrors the native values present in Truto expression
-contexts: `URL`, `Response`, `Blob`, `File`, `ArrayBuffer`, typed arrays,
-`DataView`, `Date`, and `ReadableStream`. Typed arrays and `DataView` are
-cloned before stamping so host instances are not permanently decorated. Host
-Luxon `DateTime` values and native values returned by custom functions use
-JSONata-readable wrappers that are unwrapped before returning to the host.
+The default entrypoint makes native values in the input read as they did in
+JSONata 2.0: every member their class defines is readable, and only their own
+keys are listed. `Blob`, `File`, `ArrayBuffer` and `Date` get their members
+stamped as hidden own properties; typed arrays and `DataView` are cloned
+before stamping so host instances are not permanently decorated.
+`ReadableStream`, host Luxon `DateTime` values, every other class instance
+(`URL`, `Response`, `Headers`, `Map`, `Error`, …) and native values returned
+by custom functions use JSONata-readable wrappers that are unwrapped before
+returning to the host.
 
 Traversal and result unwrapping are cycle-safe. Frozen/sealed values use a safe
 wrapper or same-native-type clone when own properties cannot be stamped.
@@ -41,5 +45,5 @@ cases with both the published `@truto/truto-jsonata@2.0.1` package and the
 current implementation.
 
 The upstream security fixes are intentional exceptions: expressions that read
-`constructor`, `__proto__`, `_jsonata_*`, or arbitrary inherited members remain
-blocked. Production mapping/sync-job scans found no use of those patterns.
+`constructor`, `__proto__`, `prototype` or `_jsonata_*` remain blocked, and the
+wrappers never hand an expression a prototype object. Production mapping/sync-job scans found no use of those patterns.
