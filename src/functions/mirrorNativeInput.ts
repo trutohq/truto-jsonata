@@ -3,12 +3,28 @@ import { DateTime } from 'luxon'
 import jsonataSafeResponse from './jsonataSafeResponse'
 import { toJsonataUrl } from './parseUrl'
 import { toJsonataDateTime } from './toJsonataDateTime'
-import { originalLambda } from './toHostArg'
-import { existingJsonataNative, toJsonataNative } from './toJsonataNative'
+import { markHostOwned, originalLambda } from './toHostArg'
+import {
+  ROOT_MEMBERS,
+  existingJsonataNative,
+  nativeMethod,
+  toJsonataNative,
+} from './toJsonataNative'
 import { toJsonataReadableStream } from './toJsonataReadableStream'
 import { unwrapNative } from './unwrapNative'
 
 const STAMPED = Symbol('jsonataNativePropsStamped')
+
+// stamped copy -> the caller's Date or byte view it was made from
+const NATIVE_ORIGINALS = new WeakMap<object, object>()
+
+/**
+ * The caller's Date or byte view a stamped copy was made from, if `value` is
+ * one. toHostArg and deepUnwrapNative hand that back, as 2.0 passed it.
+ */
+export function originalNative(value: object): object | undefined {
+  return NATIVE_ORIGINALS.get(value)
+}
 
 // Own + non-enumerable so JSONata 2.2 can read it by name without exposing it via
 // `.*` / `$keys` (matching 2.0 prototype visibility). Configurable so re-stamping
@@ -86,12 +102,16 @@ function stampResult(result: unknown): unknown {
 function stampProtoMembers(target: object) {
   for (
     let proto = Object.getPrototypeOf(target);
-    proto && proto !== Object.prototype;
+    proto;
     proto = Object.getPrototypeOf(proto)
   ) {
+    // the root prototype (Object.prototype, from any realm): only the
+    // members 2.0 let an expression call
+    const root = Object.getPrototypeOf(proto) === null
     for (const name of Object.getOwnPropertyNames(proto)) {
       if (
         name === 'constructor' ||
+        (root && !ROOT_MEMBERS.has(name)) ||
         Object.prototype.hasOwnProperty.call(target, name)
       ) {
         continue
@@ -108,10 +128,7 @@ function stampProtoMembers(target: object) {
         } else if (typeof descriptor?.value === 'function') {
           const method = descriptor.value as (...args: unknown[]) => unknown
           Object.defineProperty(target, name, {
-            value: (...args: unknown[]) =>
-              stampResult(
-                Reflect.apply(method, target, args.map(unwrapNative))
-              ),
+            value: nativeMethod(target, method, stampResult, unwrapNative),
             enumerable: false,
             configurable: true,
             writable: true,
@@ -124,18 +141,27 @@ function stampProtoMembers(target: object) {
   }
 }
 
+// A second view of the same bytes, at the same offset: it reads and writes
+// what the caller's view does (`offset`, `byteOffset`, `buffer` included), as
+// 2.0 used the caller's view itself.
 function cloneArrayBufferView(view: ArrayBufferView): ArrayBufferView {
+  const { buffer, byteOffset, byteLength } = view
   if (view instanceof DataView) {
-    const buffer = view.buffer.slice(
-      view.byteOffset,
-      view.byteOffset + view.byteLength
-    )
-    return new DataView(buffer)
+    return new DataView(buffer, byteOffset, byteLength)
+  }
+  // `new Buffer(…)` is deprecated (DEP0005) and warns
+  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(view)) {
+    return Buffer.from(buffer, byteOffset, byteLength)
   }
   const View = view.constructor as new (
-    source: ArrayBufferView
+    buffer: ArrayBufferLike,
+    byteOffset: number,
+    length: number
   ) => ArrayBufferView
-  return new View(view)
+  const length = byteLength / ((view as Uint8Array).BYTES_PER_ELEMENT || 1)
+  const copy = new View(buffer, byteOffset, length)
+  Object.setPrototypeOf(copy, Object.getPrototypeOf(view))
+  return copy
 }
 
 function stampArrayBufferView(view: ArrayBufferView): ArrayBufferView {
@@ -143,12 +169,15 @@ function stampArrayBufferView(view: ArrayBufferView): ArrayBufferView {
   // own method props for JSONata readability; keep that decoration off the
   // caller's instance.
   const target = cloneArrayBufferView(view)
+  NATIVE_ORIGINALS.set(target, view)
 
   let prototype = Object.getPrototypeOf(target)
-  while (prototype && prototype !== Object.prototype) {
+  while (prototype) {
+    const root = Object.getPrototypeOf(prototype) === null
     for (const name of Object.getOwnPropertyNames(prototype)) {
       if (
         name === 'constructor' ||
+        (root && !ROOT_MEMBERS.has(name)) ||
         Object.prototype.hasOwnProperty.call(target, name)
       ) {
         continue
@@ -160,13 +189,20 @@ function stampArrayBufferView(view: ArrayBufferView): ArrayBufferView {
         continue
       }
       if (typeof member === 'function') {
-        const method = member
-        stampOwnProp(target, name, (...args: unknown[]) => {
-          const result = Reflect.apply(method, target, args)
-          return ArrayBuffer.isView(result)
-            ? stampArrayBufferView(result)
-            : result
-        })
+        stampOwnProp(
+          target,
+          name,
+          nativeMethod(
+            target,
+            member as (...args: unknown[]) => unknown,
+            // `valueOf()` gives the view itself: hand it back as it is
+            result =>
+              ArrayBuffer.isView(result) && result !== target
+                ? stampArrayBufferView(result)
+                : result,
+            arg => arg
+          )
+        )
       } else if (name === 'buffer' && member instanceof ArrayBuffer) {
         // Best-effort stamp for bytes.buffer.byteLength, but never replace the
         // view's buffer with a wrapper object.
@@ -182,19 +218,25 @@ function stampArrayBufferView(view: ArrayBufferView): ArrayBufferView {
   return target
 }
 
-// Host `new Date()` (e.g. sync_job_run.started_at) — stamp every Date method
-// as an own prop so JSONata 2.2 can call it, but keep the real Date (unlike URL/Response
-// wrappers). That preserves instanceof / lodash isDate for $jsonToParquet and
-// other custom functions that receive the value mid-expression.
+// Host `new Date()` (e.g. sync_job_run.started_at) — a copy with every Date
+// method stamped as an own prop so JSONata 2.2 can call it. The copy is a
+// real Date (unlike URL/Response wrappers), so instanceof / lodash isDate
+// hold for $jsonToParquet and other custom functions mid-expression. The
+// caller's Date is left as it was; toHostArg and deepUnwrapNative hand it
+// back in place of the copy, as 2.0 passed the Date itself.
 function stampDateInstance(date: Date): Date {
   if ((date as unknown as Record<symbol, unknown>)[STAMPED]) {
     return date
   }
-  // Frozen/sealed host Dates cannot receive own methods. Clone only in that
-  // exceptional case so the expression still receives a real Date.
-  const target = Object.isExtensible(date) ? date : new Date(date.getTime())
+  const target = new Date(date.getTime())
+  Object.setPrototypeOf(target, Object.getPrototypeOf(date))
+  for (const key of Object.keys(date)) {
+    stampOwnProp(target, key, (date as unknown as Record<string, unknown>)[key])
+    Object.defineProperty(target, key, { enumerable: true })
+  }
   stampProtoMembers(target)
   markStamped(target)
+  NATIVE_ORIGINALS.set(target, date)
   return target
 }
 
@@ -209,6 +251,8 @@ type Walk = {
   eager: boolean
   // give a native that already has a toJsonataNative wrapper that wrapper
   reuseWrappers: boolean
+  // the value is the caller's: mark its null-prototype objects (toHostArg)
+  hostOwned: boolean
 }
 
 /**
@@ -223,13 +267,18 @@ type Walk = {
  * (see toHostArg) goes back into the wrapper it came out of, and URL/Response
  * keep their older wrappers. Input never takes it.
  */
-function mirrorNativeInput<T>(value: T, reuseWrappers = false): T {
+function mirrorNativeInput<T>(
+  value: T,
+  reuseWrappers = false,
+  hostOwned = !reuseWrappers
+): T {
   if (!value || typeof value !== 'object') return value
   const walk: Walk = {
     seen: new Map(),
     backRefs: 0,
     eager: false,
     reuseWrappers,
+    hostOwned,
   }
   const result = mirrorNativeInputInner(value, walk)
   if (result === value || walk.backRefs === 0) return result as T
@@ -240,6 +289,7 @@ function mirrorNativeInput<T>(value: T, reuseWrappers = false): T {
     backRefs: 0,
     eager: true,
     reuseWrappers,
+    hostOwned,
   }) as T
 }
 
@@ -324,7 +374,19 @@ function mirrorNativeInputInner(value: unknown, walk: Walk): unknown {
 }
 
 function mirrorRecord(record: Record<string, unknown>, walk: Walk): unknown {
-  const out: Record<string, unknown> | undefined = walk.eager ? {} : undefined
+  // a copy keeps the record's prototype: a caller's null-prototype object
+  // stays one, as 2.0 left it
+  const nullProto = Object.getPrototypeOf(record) === null
+  if (nullProto && walk.hostOwned) markHostOwned(record)
+  const fresh = (): Record<string, unknown> => {
+    if (!nullProto) return {}
+    const copy = Object.create(null)
+    if (walk.hostOwned) markHostOwned(copy)
+    return copy
+  }
+  const out: Record<string, unknown> | undefined = walk.eager
+    ? fresh()
+    : undefined
   walk.seen.set(record, out ?? record)
   const keys = Object.keys(record)
   let next: unknown[] | undefined
@@ -342,7 +404,7 @@ function mirrorRecord(record: Record<string, unknown>, walk: Walk): unknown {
   if (!out && !next) {
     return record
   }
-  const copy = out ?? {}
+  const copy = out ?? fresh()
   for (let i = 0; i < keys.length; i++) {
     // Define rather than assign so a data key named "__proto__" stays data.
     Object.defineProperty(copy, keys[i], {

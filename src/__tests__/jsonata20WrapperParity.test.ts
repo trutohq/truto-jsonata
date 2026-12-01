@@ -23,9 +23,7 @@ describe('DateTime results read like the luxon DateTime', () => {
       second: 56,
       millisecond: 789,
     })
-    expect(await evalTruto(`${D}.toString()`)).toBe(
-      '2024-03-10T12:34:56.789Z'
-    )
+    expect(await evalTruto(`${D}.toString()`)).toBe('2024-03-10T12:34:56.789Z')
     expect(await evalTruto(`${D}.get('year')`)).toBe(2024)
     expect(await evalTruto('$dtFromIso("garbage").toObject()')).toEqual({})
     expect(
@@ -96,9 +94,10 @@ describe('Duration and Interval results read like luxon', () => {
       26.5824,
       3
     )
-    expect(
-      await evalTruto(`${D}.diff(${D2}, 'days').values.days`)
-    ).toBeCloseTo(1.1076, 3)
+    expect(await evalTruto(`${D}.diff(${D2}, 'days').values.days`)).toBeCloseTo(
+      1.1076,
+      3
+    )
     expect(
       await evalTruto(`$dtFromIso("garbage").diff(${D2}, 'days').days`)
     ).toBeNaN()
@@ -121,9 +120,9 @@ describe('Duration and Interval results read like luxon', () => {
     expect(await evalTruto(`${D}.plus(${D}.diff(${D2})).toISO()`)).toBe(
       '2024-03-11T15:09:53.578Z'
     )
-    expect(await evalTruto(`${D}.minus(${D}.diff(${D2}, 'days')).toISO()`)).toBe(
-      '2024-03-09T10:00:00.000Z'
-    )
+    expect(
+      await evalTruto(`${D}.minus(${D}.diff(${D2}, 'days')).toISO()`)
+    ).toBe('2024-03-09T10:00:00.000Z')
   })
 })
 
@@ -177,9 +176,9 @@ describe('binary results read like the native ArrayBuffer and Blob', () => {
     )
     expect(await evalTruto(`$blob('hello').slice(1).size`)).toBe(4)
     expect(await evalTruto(`$blob('hello').text()`)).toBe('hello')
-    expect(
-      await evalTruto(`$jsonToParquet([{"a":1}]).byteLength > 0`)
-    ).toBe(true)
+    expect(await evalTruto(`$jsonToParquet([{"a":1}]).byteLength > 0`)).toBe(
+      true
+    )
   })
 
   it('serializes as {} and is false as a condition', async () => {
@@ -219,23 +218,23 @@ describe('binary input keeps its input shape', () => {
     expect(await evalTruto('$type(ab.transfer)', input())).toBe('function')
     expect(await evalTruto('file.name', input())).toBe('a.txt')
     expect(await evalTruto('file.size', input())).toBe(5)
-    expect(
-      await evalTruto('resp.arrayBuffer().byteLength', input())
-    ).toBe(9)
+    expect(await evalTruto('resp.arrayBuffer().byteLength', input())).toBe(9)
     expect(await evalTruto('resp.blob() ? 1 : 0', input())).toBe(0)
   })
 })
 
 describe('$parseUrl results read like the native URL', () => {
   it('is false as a condition and serializes as its href', async () => {
-    expect(await evalTruto(`$parseUrl("https://a.example/p?q=1") ? 1 : 0`)).toBe(
-      0
-    )
-    expect(await evalTruto(`$string($parseUrl("https://a.example/p?q=1"))`)).toBe(
-      '"https://a.example/p?q=1"'
-    )
     expect(
-      await evalTruto(`$parseUrl("https://a.example/p?q=1").searchParams.get("q")`)
+      await evalTruto(`$parseUrl("https://a.example/p?q=1") ? 1 : 0`)
+    ).toBe(0)
+    expect(
+      await evalTruto(`$string($parseUrl("https://a.example/p?q=1"))`)
+    ).toBe('"https://a.example/p?q=1"')
+    expect(
+      await evalTruto(
+        `$parseUrl("https://a.example/p?q=1").searchParams.get("q")`
+      )
     ).toBe('1')
     expect(await evalTruto(`$parseUrl("https://a.example/p?q=1").host`)).toBe(
       'a.example'
@@ -274,7 +273,9 @@ describe('a stream reads like the native stream', () => {
 describe('$merge, $spread, $each and $sift walk a native like 2.0 for..in', () => {
   it('reach the enumerable members a URL and a Blob inherit', async () => {
     expect(
-      await evalTruto(`$merge([$parseUrl("https://a.example/a/b"), {"z":1}]).pathname`)
+      await evalTruto(
+        `$merge([$parseUrl("https://a.example/a/b"), {"z":1}]).pathname`
+      )
     ).toBe('/a/b')
     expect(await evalTruto(`$merge([$blob('hello')]).size`)).toBe(5)
     expect(
@@ -300,8 +301,14 @@ describe('$merge, $spread, $each and $sift walk a native like 2.0 for..in', () =
   })
 
   it('keep plain objects and DateTimes as before', async () => {
-    expect(await evalTruto(`$merge([{"a":1}, {"b":2}])`)).toEqual({ a: 1, b: 2 })
-    expect(await evalTruto(`$spread({"a":1, "b":2})`)).toEqual([{ a: 1 }, { b: 2 }])
+    expect(await evalTruto(`$merge([{"a":1}, {"b":2}])`)).toEqual({
+      a: 1,
+      b: 2,
+    })
+    // a sequence, as under 2.0
+    const spread = (await evalTruto(`$spread({"a":1, "b":2})`)) as unknown[]
+    expect([...spread]).toEqual([{ a: 1 }, { b: 2 }])
+    expect((spread as { sequence?: boolean }).sequence).toBe(true)
     expect(await evalTruto(`$merge([${D}]).ts`)).toBe(1710074096789)
   })
 })

@@ -367,6 +367,17 @@ export function registerCoreExtensions(expression: Expression): Expression {
   // - $sift keeps entries per JSONata effective-boolean semantics ($boolean),
   //   not JS truthiness, so e.g. empty arrays/objects are still dropped.
   //
+  // JSONata 2.0's $each and $sift called `func.apply(...)`. A builtin or a
+  // partial passed in a lambda's tail call reaches them unwrapped, which has
+  // no `apply`, so 2.0 threw this TypeError.
+  const assertApplicable = (func: unknown) => {
+    if (
+      typeof (func as { apply?: unknown } | undefined)?.apply !== 'function'
+    ) {
+      throw new TypeError('func.apply is not a function')
+    }
+  }
+
   // Registered directly, not through registerHostFunction: they pass values on
   // to a JSONata callback, which must get them as JSONata sees them (a
   // DateTime wrapper, not a raw luxon DateTime it cannot read).
@@ -381,6 +392,7 @@ export function registerCoreExtensions(expression: Expression): Expression {
       const arity = callbackArity(func)
       const result: unknown[] = []
       for (const key of forInKeys(obj)) {
+        assertApplicable(func)
         const val = await invokeCallback(
           this,
           func,
@@ -401,9 +413,12 @@ export function registerCoreExtensions(expression: Expression): Expression {
       func: JsonataCallback
     ) {
       if (obj === undefined) return undefined
-      const arity = callbackArity(func)
+      // Read lazily: as in 2.0, $sift({}) with no callback gives undefined.
+      let arity: number | undefined
       const result: Record<string, unknown> = {}
       for (const key of forInKeys(obj)) {
+        arity ??= callbackArity(func)
+        assertApplicable(func)
         const keep = await invokeCallback(
           this,
           func,

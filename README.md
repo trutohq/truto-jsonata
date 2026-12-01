@@ -135,14 +135,16 @@ The default entrypoint handles both for you. **`trutoJsonata(expr).evaluate(inpu
   `response.headers.get("link")`, `body.file.text()`, `buffer.byteLength`,
   `started_at.getHours()`, `map.get("a")`, `stream.locked`, etc. Only a
   native's own keys are listed, tested or printed (`$keys`, `? :`,
-  `$string`), as before. Deep and cycle-safe — natives nested in the input
-  object/array are handled; the input is not mutated except for in-place,
-  non-destructive stamping of `Blob`/`File`/`ArrayBuffer`/`Date` members;
-  typed arrays and `DataView` are cloned before stamping; `ReadableStream`
-  and every other class instance (`URL`, `Response`, `Headers`, `Map`,
-  `Error`, …) are swapped for readable wrappers; frozen native values use a
-  wrapper or same-type clone. Bindings bind inherited keys too, as in 2.0.
-  And
+  `$string`), as before. Methods keep their parameter count and run on the
+  value they are read from. Deep and cycle-safe — natives nested in the input
+  object/array are handled. `Blob`/`File`/`ArrayBuffer` members are stamped
+  in place as hidden own properties; a `Date` or a typed array/`DataView` is
+  read through a stamped copy (a typed array copy is a second view of the
+  same bytes), so the caller's own value is not changed and comes back
+  itself; `ReadableStream` and every other class instance (`URL`,
+  `Response`, `Headers`, `Map`, `Error`, …) are swapped for readable
+  wrappers; frozen native values use a wrapper or same-type clone. Bindings
+  bind inherited keys too, as in 2.0. And
 - **unwraps native results** on the way out, so callers get back real
   `ArrayBuffer`/`Blob`/`URL`/`Response`/`ReadableStream`/`DateTime` instances
   that satisfy `instanceof` and retain their host behavior; cloneable native
@@ -152,8 +154,15 @@ The boundary also restores observable 2.0.1 contracts changed upstream:
 numbers keep the former 15-significant-digit text, a function value is true in
 a condition (as any non-empty object was), and expression-created objects
 leave `evaluate()` with `Object.prototype` (rather than JSONata 2.2's internal
-null prototype). Prototype access remains blocked
-*inside* JSONata as required by the 2.2 security fixes.
+null prototype). A caller's own function (a binding, `assign` or
+`registerFunction`) gets JSONata's objects themselves with `Object.prototype`,
+so a function that returns or changes its argument works on the same object,
+as in 2.0. A null-prototype object the caller passes in stays as it was.
+Prototype access remains blocked *inside* JSONata as required by the 2.2
+security fixes. Other engine changes in JSONata 2.1/2.2 are patched back to
+2.0 at build time; the
+[compatibility matrix](docs/jsonata-2.2-compatibility.md) lists each one and
+the few that are kept.
 
 CI runs a differential compatibility suite against the published
 `@truto/truto-jsonata@2.0.1` package. It covers standard language constructs,
@@ -342,7 +351,7 @@ Below is a detailed list of all custom functions added to JSONata expressions, a
 <details>
 <summary>  dtFromIso(datetimeString)</summary>
 
-Converts an ISO date-time string to a plain date object (parsed via [Luxon](https://moment.github.io/luxon/)) with own properties such as `year`, `month`, and `day`, so fields are accessible in JSONata 2.2+ expressions (e.g. `$dtFromIso('2024-11-05T12:00:00Z').year`). Optional second argument sets the IANA zone (e.g. `"UTC"`).
+Converts an ISO date-time string to a plain date object (parsed via [Luxon](https://moment.github.io/luxon/)) with own properties such as `year`, `month`, and `day`, so fields are accessible in JSONata 2.2+ expressions (e.g. `$dtFromIso('2024-11-05T12:00:00Z').year`). A second argument is ignored, as in 2.x; use `.toUTC()` or `.setZone("…")` on the result to change the zone.
 
 **Example:**
 

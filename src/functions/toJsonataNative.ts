@@ -2,6 +2,7 @@ import { DateTime, Duration, Interval } from 'luxon'
 import deepUnwrapNative from './deepUnwrapNative'
 import { toJsonataReadableStream } from './toJsonataReadableStream'
 import {
+  unwrapNative as unwrapNativeValue,
   NATIVE_ARRAY_BUFFER,
   NATIVE_BLOB,
   NATIVE_LUXON_DATE_TIME,
@@ -31,6 +32,43 @@ const BLOCKED = new Set([
   '__lookupGetter__',
   '__lookupSetter__',
 ])
+
+// The Object.prototype members 2.0 let an expression call on any native
+// (`$.blob.toString()`, `.valueOf()`). The rest of Object.prototype stays out.
+export const ROOT_MEMBERS = new Set([
+  'toString',
+  'valueOf',
+  'toLocaleString',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+])
+
+/**
+ * A native's method as JSONata 2.0 called it: on the value it is read from
+ * (`$.x.f()`), or on `null` when passed on as a value (`$map(a, $.x.f)`), with
+ * the method's own `length`. A wrapper or a detached call means the native.
+ */
+export function nativeMethod(
+  native: object,
+  method: (...args: unknown[]) => unknown,
+  convert: (result: unknown) => unknown,
+  unwrapArg: (arg: unknown) => unknown
+) {
+  const fn = function (this: unknown, ...args: unknown[]) {
+    // JSONata passes null to a callback; non-strict code sees the global
+    // object for it
+    const self =
+      this === null || this === globalThis
+        ? null
+        : this === undefined || this === native
+        ? native
+        : unwrapNativeValue(this)
+    return convert(Reflect.apply(method, self, args.map(unwrapArg)))
+  }
+  Object.defineProperty(fn, 'length', { value: method.length })
+  return fn
+}
 
 type Wrapper = Record<string | symbol, unknown>
 
@@ -68,6 +106,7 @@ function protoMembers(native: object): Set<string> {
       if (!BLOCKED.has(name)) names.add(name)
     }
   }
+  for (const name of ROOT_MEMBERS) names.add(name)
   PROTO_MEMBERS.set(proto, names)
   return names
 }
@@ -195,18 +234,18 @@ function member(state: State, key: string): unknown {
   }
   let method = state.methods.get(key)
   if (!method) {
-    const fn = value as (...args: unknown[]) => unknown
-    method = (...args: unknown[]) =>
-      toJsonataValue(Reflect.apply(fn, native, args.map(deepUnwrapNative)))
+    method = nativeMethod(
+      native,
+      value as (...args: unknown[]) => unknown,
+      toJsonataValue,
+      deepUnwrapNative
+    )
     state.methods.set(key, method)
   }
   return method
 }
 
-function descriptor(
-  state: State,
-  key: string
-): PropertyDescriptor | undefined {
+function descriptor(state: State, key: string): PropertyDescriptor | undefined {
   if (BLOCKED.has(key)) return undefined
   const own = Reflect.getOwnPropertyDescriptor(state.native, key)
   if (own) {

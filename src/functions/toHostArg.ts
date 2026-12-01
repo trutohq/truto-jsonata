@@ -1,4 +1,5 @@
 import deepUnwrapNative from './deepUnwrapNative'
+import { originalNative } from './mirrorNativeInput'
 import { NATIVE_OBJECT, unwrapNative } from './unwrapNative'
 
 // jsonata array flags that change how the evaluator treats an array. A copy
@@ -84,11 +85,11 @@ function toHostLambda(lambda: object): object {
         key === 'environment'
           ? env
           : key === 'input'
-            ? toHostInput(
-                (lambda as Record<string, unknown>).input,
-                root && typeof root === 'object' ? root : environment
-              )
-            : (lambda as Record<string, unknown>)[key],
+          ? toHostInput(
+              (lambda as Record<string, unknown>).input,
+              root && typeof root === 'object' ? root : environment
+            )
+          : (lambda as Record<string, unknown>)[key],
       enumerable: true,
       configurable: true,
       writable: true,
@@ -112,6 +113,30 @@ function toHostLambda(lambda: object): object {
 // wrapper to a cached subtree. A Truto function that changes its argument in
 // place changes the shared copy, which later calls then see, as they saw the
 // shared value under JSONata 2.0. Drop the caches if that stops being true.
+// Null-prototype objects the caller made (in the input, a binding or a
+// caller function's result). 2.0 passed them on as they were, so they are
+// neither copied nor changed (see mirrorNativeInput).
+const HOST_OWNED = new WeakSet<object>()
+
+/** Mark a null-prototype object as the caller's own. */
+export function markHostOwned(value: object) {
+  HOST_OWNED.add(value)
+}
+
+/** Whether `value` is a null-prototype object the caller made. */
+export function isHostOwned(value: object): boolean {
+  return HOST_OWNED.has(value)
+}
+
+/** Copy the jsonata array flags of `from` onto its copy `to`. */
+export function copyArrayFlags(from: unknown[], to: unknown[]) {
+  const source = from as unknown as Record<string, unknown>
+  for (const flag of ARRAY_FLAGS) {
+    if (flag in source)
+      (to as unknown as Record<string, unknown>)[flag] = source[flag]
+  }
+}
+
 const CLEAN = new WeakSet<object>()
 const COPIES = new WeakMap<object, unknown>()
 const MUTABLE = new WeakSet<object>()
@@ -130,6 +155,11 @@ export type HostArgState = {
   // false when the expression may bind its own $clone, which the caches
   // cannot track
   cache?: boolean
+  // a caller's own function: pass JSONata's objects themselves, as 2.0 did,
+  // so one that returns or changes its argument (a `clone` binding the
+  // transform writes into) works on the same object. Only a container that
+  // holds a native or a lambda is copied, with the same prototype.
+  keepIdentity?: boolean
 }
 
 type Walk = {
@@ -220,18 +250,23 @@ function toHostArgInner(value: unknown, walk: Walk): unknown {
       if (cache && cacheMark(walk) === mark) CLEAN.add(value)
       return value
     }
-    const flags = value as unknown as Record<string, unknown>
-    for (const flag of ARRAY_FLAGS) {
-      if (flag in flags)
-        (out as unknown as Record<string, unknown>)[flag] = flags[flag]
-    }
+    copyArrayFlags(value, out)
     walk.seen.set(value, out)
     remember(value, out, walk, mark)
     return out
   }
 
-  const proto = Object.getPrototypeOf(value)
-  if (proto !== null && proto !== Object.prototype) return value
+  let proto = Object.getPrototypeOf(value)
+  if (proto !== null && proto !== Object.prototype) {
+    // a stamped copy of the caller's Date or byte view: 2.0 passed the
+    // original, and
+    // the result must be walked to stamp it again
+    const original = originalNative(value)
+    if (!original) return value
+    walk.state.unwrappedNative = true
+    walk.natives++
+    return original
+  }
   if (NATIVE_OBJECT in value) {
     walk.state.unwrappedNative = true
     walk.natives++
@@ -250,8 +285,22 @@ function toHostArgInner(value: unknown, walk: Walk): unknown {
 
   const record = value as Record<string, unknown>
   const keys = Object.keys(record)
+  const hostOwned = proto === null && HOST_OWNED.has(value)
+  if (proto === null && !hostOwned && walk.state.keepIdentity) {
+    // a caller's function gets JSONata's object itself, with the 2.0
+    // prototype. JSONata 2.2 reads own keys only, so it reads the same.
+    try {
+      Object.setPrototypeOf(value, Object.prototype)
+      proto = Object.prototype
+    } catch {
+      // not extensible: hand it over as it is
+    }
+  }
+  const keepProto = proto === null && (hostOwned || !!walk.state.keepIdentity)
+  const fresh = (): Record<string, unknown> =>
+    keepProto ? Object.create(null) : {}
   const out: Record<string, unknown> | undefined =
-    walk.eager || proto === null ? {} : undefined
+    walk.eager || (proto === null && !keepProto) ? fresh() : undefined
   walk.seen.set(value, out ?? value)
   let next: unknown[] | undefined
   for (let i = 0; i < keys.length; i++) {
@@ -269,7 +318,7 @@ function toHostArgInner(value: unknown, walk: Walk): unknown {
     if (cache && cacheMark(walk) === mark) CLEAN.add(value)
     return value
   }
-  const copy = out ?? {}
+  const copy = out ?? fresh()
   for (let i = 0; i < keys.length; i++) {
     // Define rather than assign so a data key named "__proto__" stays data.
     Object.defineProperty(copy, keys[i], {

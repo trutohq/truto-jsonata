@@ -131,13 +131,13 @@ describe('$each and $sift callbacks', () => {
   it('get DateTimes the expression can read', async () => {
     expect(
       await evalTruto(
-        `$each({"d": $dtFromIso("${ISO}", "UTC")}, function($v) { $v.year & "-" & $v.toISODate() })`
+        `$each({"d": $dtFromIso("${ISO}").toUTC()}, function($v) { $v.year & "-" & $v.toISODate() })`
       )
     ).toBe('2024-2024-03-10')
     expect(
       Object.keys(
         (await evalTruto(
-          `$sift({"d": $dtFromIso("${ISO}", "UTC"), "e": 1}, function($v) { $v.year = 2024 })`
+          `$sift({"d": $dtFromIso("${ISO}").toUTC(), "e": 1}, function($v) { $v.year = 2024 })`
         )) as object
       )
     ).toEqual(['d'])
@@ -167,13 +167,14 @@ describe('binary helpers take wrapped and raw bytes like 2.0', () => {
     )
   })
 
-  it('$bufferToString returns a string unchanged and decodes an ArrayBuffer', async () => {
+  it('$bufferToString returns a string unchanged and gives the 2.x text for an ArrayBuffer', async () => {
     expect(await evalTruto('$bufferToString("abc")')).toBe('abc')
+    // 2.x called the ArrayBuffer's own toString, which ignores the encoding
     expect(
       await evalTruto(
         '$substring($bufferToString($jsonToParquet([{"a": 1}]), "latin1"), 0, 4)'
       )
-    ).toBe('PAR1')
+    ).toBe('[obj')
   })
 
   it('$digest hashes the bytes of a wrapped ArrayBuffer, not its text', async () => {
@@ -239,7 +240,7 @@ describe('DateTime wrapper', () => {
 
   it('computes getters only when an expression reads them', async () => {
     const zoneName = vi.spyOn(DateTime.prototype, 'offsetNameLong', 'get')
-    expect(await evalTruto(`$dtFromIso("${ISO}", "UTC").year`)).toBe(2024)
+    expect(await evalTruto(`$dtFromIso("${ISO}").toUTC().year`)).toBe(2024)
     expect(zoneName).not.toHaveBeenCalled()
   })
 
@@ -247,12 +248,14 @@ describe('DateTime wrapper', () => {
     const dt = DateTime.fromISO(ISO)
     // as JSONata 2.0 saw the luxon DateTime itself
     expect(Object.keys(toJsonataDateTime(dt))).toEqual(Object.keys(dt))
-    expect(await evalTruto(`$dtFromIso("${ISO}", "UTC").zone.name`)).toBe('UTC')
-    expect(await evalTruto(`$dtFromIso("${ISO}", "UTC").year`)).toBe(2024)
-    expect(await evalTruto(`$merge([$dtFromIso("${ISO}", "UTC")]).ts`)).toBe(
+    expect(await evalTruto(`$dtFromIso("${ISO}").toUTC().zone.name`)).toBe(
+      'UTC'
+    )
+    expect(await evalTruto(`$dtFromIso("${ISO}").toUTC().year`)).toBe(2024)
+    expect(await evalTruto(`$merge([$dtFromIso("${ISO}").toUTC()]).ts`)).toBe(
       dt.toMillis()
     )
-    expect(await evalTruto(`$string($dtFromIso("${ISO}", "UTC"))`)).toBe(
+    expect(await evalTruto(`$string($dtFromIso("${ISO}").toUTC())`)).toBe(
       '"2024-03-10T12:34:56.000Z"'
     )
   })
@@ -352,9 +355,9 @@ describe('jsonata builtins behave as in 2.0', () => {
     expect(await run('$toMillis("2024-01-15-16")')).toBeNaN()
     expect(await run('$toMillis("2024-13")')).toBeNaN()
     expect(await run('$toMillis("2024-01-15T10:00:00Z")')).toBe(1705312800000)
-    expect(
-      await run('$toMillis("15/01/2024", "[D01]/[M01]/[Y0001]")')
-    ).toBe(1705276800000)
+    expect(await run('$toMillis("15/01/2024", "[D01]/[M01]/[Y0001]")')).toBe(
+      1705276800000
+    )
     await expect(run('$toMillis("2024-01-15x")')).rejects.toMatchObject({
       code: 'D3110',
     })
