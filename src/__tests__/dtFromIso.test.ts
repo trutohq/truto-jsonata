@@ -35,10 +35,16 @@ describe('dtFromIso', () => {
     expect(result.isValid).toBe(false)
   })
 
-  it('applies a valid zone given as the second argument', () => {
-    const result = dtFromIso('2024-03-01T10:00:00Z', 'Asia/Kolkata')
+  // 2.x took one parameter: a $map/$filter callback passes the index second.
+  it('ignores a zone given as the second argument, as 2.x did', () => {
+    const result = (dtFromIso as (...args: unknown[]) => DateTime)(
+      '2024-03-01T10:00:00Z',
+      'Asia/Kolkata'
+    )
     expect(result.isValid).toBe(true)
-    expect(result.toISO()).toBe('2024-03-01T15:30:00.000+05:30')
+    expect(result.toISO()).toBe(
+      DateTime.fromISO('2024-03-01T10:00:00Z').toISO()
+    )
   })
 
   // 2.x ignored the second argument; stored mappings pass a format there.

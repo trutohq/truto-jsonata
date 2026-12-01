@@ -57,31 +57,35 @@ function canCache(expression: Expression, focus: unknown): boolean {
 }
 
 /**
- * Register a Truto function so it gets its arguments in the shape the helpers
- * were written against under JSONata 2.0 (see toHostArg): Object.prototype
- * restored on JSONata 2.2 null-prototype objects, and raw luxon DateTimes.
- * When a DateTime was unwrapped, DateTimes in the result are wrapped again so
- * the expression can still read them (`$firstNonEmpty($d1, $d2).toISO()`).
+ * Wrap a host function so it gets its arguments in the shape the helpers were
+ * written against under JSONata 2.0 (see toHostArg): Object.prototype
+ * restored on JSONata 2.2 null-prototype objects, and raw natives (luxon
+ * DateTimes, Blobs, …). Natives in the result are wrapped again so the
+ * expression can still read them (`$firstNonEmpty($d1, $d2).toISO()`): always
+ * for a caller's own function, and for a Truto function only when it got a
+ * native unwrapped.
+ *
+ * A caller's own function (`caller`) gets JSONata's objects themselves, so
+ * identity holds as in 2.0; only natives and lambdas are swapped.
  */
-export default function registerHostFunction(
+export function wrapHostFunction(
   expression: Expression,
-  name: string,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   implementation: (...args: any[]) => unknown,
-  signature?: string
+  caller = false
 ) {
   const fn = implementation as Implementation
   const wrapped = function (this: unknown, ...args: unknown[]) {
-    const state: HostArgState = {
-      unwrappedDateTime: false,
-      cache: canCache(expression, this),
-    }
+    const state: HostArgState = caller
+      ? // the caches hold Truto-shaped copies; a caller's function skips them
+        { unwrappedNative: false, cache: false, keepIdentity: true }
+      : { unwrappedNative: false, cache: canCache(expression, this) }
     for (let i = 0; i < args.length; i++) args[i] = toHostArg(args[i], state)
     const result = fn.apply(this, args)
-    if (!state.unwrappedDateTime) return result
+    if (!caller && !state.unwrappedNative) return result
     return result instanceof Promise
-      ? result.then(value => mirrorNativeInput(value))
-      : mirrorNativeInput(result)
+      ? result.then(value => mirrorNativeInput(value, true, caller))
+      : mirrorNativeInput(result, true, caller)
   }
   // Keep the declared parameters visible. Callers read the count from
   // `implementation.length` ($each/$sift trim callback args by it), and
@@ -92,7 +96,22 @@ export default function registerHostFunction(
   Object.defineProperty(wrapped, 'toString', {
     value: () => Function.prototype.toString.call(fn),
   })
-  expression.registerFunction(name, wrapped, signature)
+  return wrapped
+}
+
+/** Register a Truto function through wrapHostFunction. */
+export default function registerHostFunction(
+  expression: Expression,
+  name: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  implementation: (...args: any[]) => unknown,
+  signature?: string
+) {
+  expression.registerFunction(
+    name,
+    wrapHostFunction(expression, implementation),
+    signature
+  )
   if (!withTrackedClone.has(expression)) {
     withTrackedClone.add(expression)
     expression.registerFunction('clone', trackedClone, '<(oa)-:o>')

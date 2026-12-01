@@ -130,25 +130,39 @@ boundary) changed two things that matter when native values (`URL`, `Response`,
 
 The default entrypoint handles both for you. **`trutoJsonata(expr).evaluate(input, bindings)`** transparently:
 
-- **mirrors native inputs** on the way in, so expressions can read
-  `url.pathname`, `response.status`, `body.file.name`, `buffer.byteLength`,
-  `started_at.toISOString()`, `stream.locked`, etc. (deep and cycle-safe —
-  natives nested in the input
-  object/array are handled; the input is not mutated except for in-place,
-  non-destructive stamping of `Blob`/`File`/`ArrayBuffer`/`Date`; typed arrays
-  and `DataView` are cloned before stamping; `URL`/`Response`/`ReadableStream`
-  are swapped for readable mirrors; frozen native values use a wrapper or
-  same-type clone), and
+- **mirrors native inputs** on the way in, so expressions read them as
+  JSONata 2.0 did: `url.pathname`, `response.status`,
+  `response.headers.get("link")`, `body.file.text()`, `buffer.byteLength`,
+  `started_at.getHours()`, `map.get("a")`, `stream.locked`, etc. Only a
+  native's own keys are listed, tested or printed (`$keys`, `? :`,
+  `$string`), as before. Methods keep their parameter count and run on the
+  value they are read from. Deep and cycle-safe — natives nested in the input
+  object/array are handled. `Blob`/`File`/`ArrayBuffer` members are stamped
+  in place as hidden own properties; a `Date` or a typed array/`DataView` is
+  read through a stamped copy (a typed array copy is a second view of the
+  same bytes), so the caller's own value is not changed and comes back
+  itself; `ReadableStream` and every other class instance (`URL`,
+  `Response`, `Headers`, `Map`, `Error`, …) are swapped for readable
+  wrappers; frozen native values use a wrapper or same-type clone. Bindings
+  bind inherited keys too, as in 2.0. And
 - **unwraps native results** on the way out, so callers get back real
   `ArrayBuffer`/`Blob`/`URL`/`Response`/`ReadableStream`/`DateTime` instances
   that satisfy `instanceof` and retain their host behavior; cloneable native
   types and serialization continue to work as they did before 3.x.
 
-The boundary also restores two observable 2.0.1 contracts changed upstream:
-`$string()` keeps the former 15-significant-digit numeric formatting, and
-expression-created objects leave `evaluate()` with `Object.prototype` (rather
-than JSONata 2.2's internal null prototype). Prototype access remains blocked
-*inside* JSONata as required by the 2.2 security fixes.
+The boundary also restores observable 2.0.1 contracts changed upstream:
+numbers keep the former 15-significant-digit text, a function value is true in
+a condition (as any non-empty object was), and expression-created objects
+leave `evaluate()` with `Object.prototype` (rather than JSONata 2.2's internal
+null prototype). A caller's own function (a binding, `assign` or
+`registerFunction`) gets JSONata's objects themselves with `Object.prototype`,
+so a function that returns or changes its argument works on the same object,
+as in 2.0. A null-prototype object the caller passes in stays as it was.
+Prototype access remains blocked *inside* JSONata as required by the 2.2
+security fixes. Other engine changes in JSONata 2.1/2.2 are patched back to
+2.0 at build time; the
+[compatibility matrix](docs/jsonata-2.2-compatibility.md) lists each one and
+the few that are kept.
 
 CI runs a differential compatibility suite against the published
 `@truto/truto-jsonata@2.0.1` package. It covers standard language constructs,
@@ -187,6 +201,12 @@ structuredClone(buf)       // → ok (no DataCloneError)
 Host apps only need to bump the version — no per-call-site changes. The boundary
 applies to the **default entrypoint only**; a raw `jsonata()` expression wired up
 with `registerJsonataExtensions` or a preset does not get it.
+
+**Numbers as text, as in JSONata 2.0.** Every build bundles a jsonata that
+turns numbers into text with 15 significant digits, as JSONata 2.0 did:
+`1234567890123456 & ""` gives `"1234567890123460"` (the same for `$string` and
+the transform operator). This is on purpose, for expressions written for 2.0.
+A `jsonata()` expression you build from your own copy of jsonata does not get it.
 
 ### Tree-Shakeable Presets (v2.0+)
 
@@ -331,7 +351,7 @@ Below is a detailed list of all custom functions added to JSONata expressions, a
 <details>
 <summary>  dtFromIso(datetimeString)</summary>
 
-Converts an ISO date-time string to a plain date object (parsed via [Luxon](https://moment.github.io/luxon/)) with own properties such as `year`, `month`, and `day`, so fields are accessible in JSONata 2.2+ expressions (e.g. `$dtFromIso('2024-11-05T12:00:00Z').year`). Optional second argument sets the IANA zone (e.g. `"UTC"`).
+Converts an ISO date-time string to a plain date object (parsed via [Luxon](https://moment.github.io/luxon/)) with own properties such as `year`, `month`, and `day`, so fields are accessible in JSONata 2.2+ expressions (e.g. `$dtFromIso('2024-11-05T12:00:00Z').year`). A second argument is ignored, as in 2.x; use `.toUTC()` or `.setZone("…")` on the result to change the zone.
 
 **Example:**
 
@@ -1181,7 +1201,7 @@ Converts a single object or an array of objects to **Apache Parquet** and return
 
 **Input**
 
-- **rows**: One `Record` or an array of records. `null` / `undefined` entries in an array are removed. **At least one record with at least one field is required** — if nothing is left to encode, `$jsonToParquet` throws rather than returning an empty (and therefore corrupt) file.
+- **rows**: One `Record` or an array of records. `null` / `undefined` entries in an array are removed. **If no record is left, `$jsonToParquet` returns an empty `ArrayBuffer` (0 bytes), as 2.x did.** That is not a valid Parquet file, so guard possibly-empty inputs at the call site (for example `$count($rows) = 0 ? null : $jsonToParquet($rows)`). Records with no fields (`[{}]`) give a valid file with no columns.
 - **options** _(optional)_: Only the fields below are passed through; anything else is ignored. Omitted keys use [hyparquet-writer defaults](https://github.com/hyparam/hyparquet-writer) (for example default compression).
 
 | Option | Type | Description |
@@ -1191,9 +1211,7 @@ Converts a single object or an array of objects to **Apache Parquet** and return
 
 Nested objects and arrays are stored with Parquet’s **JSON** logical type (UTF-8 JSON text). Primitive columns are inferred where possible (`BOOLEAN`, `INT32` / `INT64` / `DOUBLE`, `STRING`, timestamps for `Date`, etc.).
 
-**Output validation:** Before returning, `$jsonToParquet` verifies that the encoded bytes are a structurally valid Parquet file — a non-empty body that begins and ends with the `PAR1` magic markers and carries a footer whose declared metadata length fits the body. If the check fails (empty body, truncated or corrupt output), it **throws a descriptive error instead of returning invalid bytes**, so a corrupt file is never handed back for upload or storage. Because the guarantee lives inside the function, it applies everywhere `$jsonToParquet` is evaluated — sync job V4 transforms, workflows, unified/mapping expressions, tests and CLI tooling — and each caller surfaces the failure through its own error handling.
-
-This is intentionally stricter than [`$jsonToCsv`](#jsontocsv), which returns an empty string for empty input: an empty CSV is still a valid file, whereas an empty Parquet file has no valid structure and would be rejected downstream. Guard possibly-empty inputs at the call site (for example `$count($rows) = 0 ? null : $jsonToParquet($rows)`) when you want to skip rather than fail.
+**Output validation:** When there is at least one record, `$jsonToParquet` verifies that the encoded bytes are a structurally valid Parquet file — a non-empty body that begins and ends with the `PAR1` magic markers and carries a footer whose declared metadata length fits the body. If the check fails (empty body, truncated or corrupt output), it **throws a descriptive error instead of returning invalid bytes**, so a corrupt file is never handed back for upload or storage. Because the guarantee lives inside the function, it applies everywhere `$jsonToParquet` is evaluated — sync job V4 transforms, workflows, unified/mapping expressions, tests and CLI tooling — and each caller surfaces the failure through its own error handling.
 
 **Example:**
 

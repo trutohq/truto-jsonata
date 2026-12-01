@@ -23,11 +23,7 @@ import {
   uniq,
 } from 'lodash-es'
 
-export type JsonToParquetCodec =
-  | 'SNAPPY'
-  | 'GZIP'
-  | 'ZSTD'
-  | 'UNCOMPRESSED'
+export type JsonToParquetCodec = 'SNAPPY' | 'GZIP' | 'ZSTD' | 'UNCOMPRESSED'
 
 export interface JsonToParquetOptions {
   codec?: JsonToParquetCodec
@@ -42,26 +38,20 @@ function isNestedJsonValue(value: unknown): boolean {
 }
 
 function collectColumnNames(rows: Record<string, unknown>[]): string[] {
-  return uniq(flatMap(rows, (row) => Object.keys(row)))
+  return uniq(flatMap(rows, row => Object.keys(row)))
 }
 
-function columnSourceFor(
-  name: string,
-  rawValues: unknown[]
-): ColumnSource {
-  const hasNested = some(
-    rawValues,
-    (v) => !isNil(v) && isNestedJsonValue(v)
-  )
+function columnSourceFor(name: string, rawValues: unknown[]): ColumnSource {
+  const hasNested = some(rawValues, v => !isNil(v) && isNestedJsonValue(v))
 
-  const data = map(rawValues, (v) => {
+  const data = map(rawValues, v => {
     if (isNil(v)) return null
     if (isNestedJsonValue(v)) return JSON.stringify(v)
     return v
   })
 
   if (hasNested) {
-    const jsonData = map(data, (cell) => {
+    const jsonData = map(data, cell => {
       // Pass undefined, not null. hyparquet-writer 0.13 writes a null JSON cell
       // as the bytes `null` while also marking the row null, which shifts every
       // later value in the column. It skips undefined.
@@ -72,7 +62,7 @@ function columnSourceFor(
     return { name, data: jsonData as ColumnSource['data'], type: 'JSON' }
   }
 
-  const nonNull = filter(data, (c) => !isNull(c)) as unknown[]
+  const nonNull = filter(data, c => !isNull(c)) as unknown[]
   if (isEmpty(nonNull)) {
     return { name, data: data as ColumnSource['data'] }
   }
@@ -81,25 +71,25 @@ function columnSourceFor(
     return { name, data: data as ColumnSource['data'], type: 'BOOLEAN' }
   }
 
-  if (every(nonNull, (c) => typeof c === 'bigint')) {
+  if (every(nonNull, c => typeof c === 'bigint')) {
     return { name, data: data as ColumnSource['data'], type: 'INT64' }
   }
 
-  if (every(nonNull, (c) => c instanceof Date)) {
+  if (every(nonNull, c => c instanceof Date)) {
     return { name, data: data as ColumnSource['data'] }
   }
 
   if (every(nonNull, isNumber)) {
-    const anyNonInteger = some(nonNull, (c) => !isInteger(c as number))
+    const anyNonInteger = some(nonNull, c => !isInteger(c as number))
     if (anyNonInteger) {
       return { name, data: data as ColumnSource['data'], type: 'DOUBLE' }
     }
-    const anyOutsideInt32 = some(nonNull, (c) => {
+    const anyOutsideInt32 = some(nonNull, c => {
       const n = c as number
       return n > 2_147_483_647 || n < -2_147_483_648
     })
     if (anyOutsideInt32) {
-      const int64Data = map(data, (cell) => {
+      const int64Data = map(data, cell => {
         if (isNull(cell)) return null
         return BigInt(cell as number)
       })
@@ -116,11 +106,11 @@ function columnSourceFor(
     return { name, data: data as ColumnSource['data'], type: 'STRING' }
   }
 
-  if (every(nonNull, (c) => c instanceof Uint8Array)) {
+  if (every(nonNull, c => c instanceof Uint8Array)) {
     return { name, data: data as ColumnSource['data'] }
   }
 
-  const strData = map(data, (cell) => {
+  const strData = map(data, cell => {
     if (isNull(cell)) return null
     if (isDate(cell)) return (cell as Date).toISOString()
     if (typeof cell === 'bigint') return (cell as bigint).toString()
@@ -195,7 +185,10 @@ function assertValidParquet(buffer: ArrayBuffer): void {
     buffer.byteLength - 8,
     true
   )
-  if (footerLength <= 0 || footerLength + PARQUET_MIN_BYTES > buffer.byteLength) {
+  if (
+    footerLength <= 0 ||
+    footerLength + PARQUET_MIN_BYTES > buffer.byteLength
+  ) {
     throw new Error(
       `$jsonToParquet produced a corrupt Parquet footer; declared metadata length ${footerLength} does not fit within ${buffer.byteLength} bytes`
     )
@@ -206,14 +199,10 @@ export default function jsonToParquet(
   json: Record<string, unknown> | Record<string, unknown>[],
   options?: JsonToParquetOptions | Record<string, unknown>
 ) {
-  const jsonArray = compact(
-    castArray(json)
-  ) as Record<string, unknown>[]
-  if (isEmpty(jsonArray)) {
-    throw new Error(
-      '$jsonToParquet received no rows to encode; a valid Parquet file requires at least one record'
-    )
-  }
+  const jsonArray = compact(castArray(json)) as Record<string, unknown>[]
+  // No rows: an empty buffer, as 2.x returned. It is not a valid Parquet
+  // file, so callers that may pass no rows check for that first.
+  if (isEmpty(jsonArray)) return toJsonataArrayBuffer(new ArrayBuffer(0))
 
   // Rows with no fields (`[{}]`) still give a valid Parquet file with no
   // columns, as they did in 2.x. Sync templates group rows before this call,
@@ -221,10 +210,10 @@ export default function jsonToParquet(
   // page instead of writing an empty file for that group.
   const names = collectColumnNames(jsonArray)
 
-  const columnData = map(names, (col) =>
+  const columnData = map(names, col =>
     columnSourceFor(
       col,
-      map(jsonArray, (row) => (has(row, col) ? get(row, col) : null))
+      map(jsonArray, row => (has(row, col) ? get(row, col) : null))
     )
   )
 
