@@ -137,14 +137,16 @@ The default entrypoint handles both for you. **`trutoJsonata(expr).evaluate(inpu
   native's own keys are listed, tested or printed (`$keys`, `? :`,
   `$string`), as before. Methods keep their parameter count and run on the
   value they are read from. Deep and cycle-safe — natives nested in the input
-  object/array are handled. `Blob`/`File`/`ArrayBuffer` members are stamped
-  in place as hidden own properties; a `Date` or a typed array/`DataView` is
-  read through a stamped copy (a typed array copy is a second view of the
-  same bytes), so the caller's own value is not changed and comes back
-  itself; `ReadableStream` and every other class instance (`URL`,
-  `Response`, `Headers`, `Map`, `Error`, …) are swapped for readable
-  wrappers; frozen native values use a wrapper or same-type clone. Bindings
-  bind inherited keys too, as in 2.0. And
+  object/array are handled. A `Date` or a typed array/`DataView` is read
+  through a stamped copy (a typed array copy is a second view of the same
+  bytes); `Blob`, `File`, `ArrayBuffer`, `ReadableStream` and every other
+  class instance (`URL`, `Response`, `Headers`, `Map`, `Error`, …) are read
+  through wrappers. An object or array that holds one is read through a
+  view of the caller's own value, so what an expression or a caller's
+  function writes into it lands on that value, as in 2.0. The caller's own
+  values come back themselves and get no props of ours; frozen native
+  values use a wrapper or same-type clone. Bindings bind inherited keys
+  too, as in 2.0. And
 - **unwraps native results** on the way out, so callers get back real
   `ArrayBuffer`/`Blob`/`URL`/`Response`/`ReadableStream`/`DateTime` instances
   that satisfy `instanceof` and retain their host behavior; cloneable native

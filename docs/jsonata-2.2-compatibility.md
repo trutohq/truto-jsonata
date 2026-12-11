@@ -65,9 +65,6 @@ Traversal is cycle-safe. Frozen or sealed values use a wrapper or a copy.
   not the 2.0 source.
 - In Node only, one key of a stream made by `tee()` is not listed, where 2.0
   listed it.
-- A `Blob`, `File` or `ArrayBuffer` in the input gets its members as hidden
-  own properties. `Object.keys` and JSON do not show them;
-  `Object.getOwnPropertyNames` does.
 - 2.0 kept a builtin's name for later errors across all expressions in a
   process (`$map(a, $toMillis)` named `toMillis` only after an earlier direct
   call). 3.x does not share that state between expressions.

@@ -48,12 +48,15 @@ export const ROOT_MEMBERS = new Set([
  * A native's method as JSONata 2.0 called it: on the value it is read from
  * (`$.x.f()`), or on `null` when passed on as a value (`$map(a, $.x.f)`), with
  * the method's own `length`. A wrapper or a detached call means the native.
+ * `runOn` is what a call on `native` runs on: a stamped copy's methods run on
+ * the caller's own value.
  */
 export function nativeMethod(
   native: object,
   method: (...args: unknown[]) => unknown,
   convert: (result: unknown) => unknown,
-  unwrapArg: (arg: unknown) => unknown
+  unwrapArg: (arg: unknown) => unknown,
+  runOn: object = native
 ) {
   const fn = function (this: unknown, ...args: unknown[]) {
     // JSONata passes null to a callback; non-strict code sees the global
@@ -62,7 +65,7 @@ export function nativeMethod(
       this === null || this === globalThis
         ? null
         : this === undefined || this === native
-        ? native
+        ? runOn
         : unwrapNativeValue(this)
     return convert(Reflect.apply(method, self, args.map(unwrapArg)))
   }

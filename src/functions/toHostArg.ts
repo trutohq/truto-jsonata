@@ -233,6 +233,14 @@ function toHostArgInner(value: unknown, walk: Walk): unknown {
   // taken before this node counts, so a node that may change is not cached
   const mark = cacheMark(walk)
   if (MUTABLE.has(value)) walk.mutable++
+  // a view or copy of the caller's value: 2.0 passed the caller's value,
+  // and the result must be walked to mirror it again
+  const original = originalNative(value)
+  if (original) {
+    walk.state.unwrappedNative = true
+    walk.natives++
+    return original
+  }
 
   if (Array.isArray(value)) {
     let out: unknown[] | undefined = walk.eager ? [] : undefined

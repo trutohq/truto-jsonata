@@ -201,4 +201,48 @@ describe("the caller's native values, as 2.0 read them", () => {
     const result = await trutoJsonata('{"n": n}.n').evaluate({ n })
     expect(result).toBe(n)
   })
+
+  it("leaves the caller's natives and containers as they were", async () => {
+    const own = (v: object) =>
+      Object.getOwnPropertyNames(v).filter(n => !/^\d+$/.test(n))
+    const blob = new Blob(['hello'], { type: 'text/plain' })
+    const file = new File(['body'], 'a.txt', { type: 'text/plain' })
+    const ab = new TextEncoder().encode('bytes').buffer
+    const buf = Buffer.from('buffer!')
+    const n = { list: [blob, { file }], ab, buf, d: new Date(0) }
+    const result = (await trutoJsonata(
+      `[blob.size, file.name, ab.byteLength, buf.buffer.byteLength > 0,
+        buf.slice(1).toString(), buf.subarray(2).toString(),
+        blob.stream().locked]`
+    ).evaluate({ blob, file, ab, buf, n })) as unknown[]
+    expect(result).toEqual([5, 'a.txt', 5, true, 'uffer!', 'ffer!', false])
+    expect(await trutoJsonata('n').evaluate({ n })).toBe(n)
+    expect(await trutoJsonata('n.list').evaluate({ n })).toBe(n.list)
+    for (const v of [blob, file, ab, buf, buf.buffer]) {
+      expect(own(v)).toEqual([])
+    }
+  })
+
+  it("writes reach the caller's object that holds a native, as in 2.0", async () => {
+    const make = () => ({ list: [new Date(0), { at: new Date(1) }], k: 1 })
+    const tagged = make()
+    const added = await trutoJsonata(
+      '($tag(n.list[1]); n.list[1].added)'
+    ).evaluate(
+      { n: tagged },
+      { tag: (v: Record<string, unknown>) => (v.added = 1) }
+    )
+    expect(added).toBe(1)
+    expect(tagged.list[1]).toEqual({ at: new Date(1), added: 1 })
+
+    const cloned = make()
+    const both = await trutoJsonata(
+      '($x := n ~> |$|{"k": 2}|; [$x.k, n.k])'
+    ).evaluate({ n: cloned }, { clone: (v: unknown) => v })
+    expect(both).toEqual([2, 2])
+    expect(cloned.k).toBe(2)
+
+    const frozen = Object.freeze({ d: new Date(9) })
+    expect(await trutoJsonata('f.d.getTime()').evaluate({ f: frozen })).toBe(9)
+  })
 })

@@ -20,7 +20,7 @@ type Walk = {
  * box, so a result survives instanceof, structuredClone and JSON.stringify once
  * it leaves JSONata. Also restore JSONata 2.2 null-prototype objects to ordinary
  * host objects. Cycle-safe and copy-on-write; unchanged 2.0-shaped results pass
- * through untouched. Host Dates are stamped in place, so need no unwrap here.
+ * through untouched. A copy of the caller's value comes back as that value.
  *
  * Only arrays and plain objects are walked. A wrapper inside a Map, Set or
  * class instance stays a wrapper (and such a value fails structuredClone).
@@ -54,6 +54,10 @@ function deepUnwrapNativeInner(value: unknown, walk: Walk): unknown {
     if (seen === value) walk.backRefs++
     return seen
   }
+  // a view or copy of the caller's value: the caller's value, as 2.0
+  // returned it
+  const original = originalNative(value)
+  if (original) return original
 
   if (Array.isArray(value)) {
     let out: unknown[] | undefined = walk.eager ? [] : undefined
