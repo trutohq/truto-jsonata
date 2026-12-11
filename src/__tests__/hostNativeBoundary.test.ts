@@ -136,9 +136,10 @@ describe('host boundary — input mirroring (native inputs become readable)', ()
     }
     await expect(trutoJsonata('r.status').evaluate(input)).resolves.toBe(201)
     await expect(trutoJsonata('r.ok').evaluate(input)).resolves.toBe(true)
+    // as in JSONata 2.0: Headers has no own keys, so read them with get()
     await expect(
       trutoJsonata('$lookup(r.headers, "content-type")').evaluate(input)
-    ).resolves.toBe('application/json')
+    ).resolves.toBeUndefined()
     await expect(
       trutoJsonata('r.headers.get("content-type")').evaluate(input)
     ).resolves.toBe('application/json')

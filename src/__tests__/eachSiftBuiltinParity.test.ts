@@ -161,22 +161,18 @@ describe('$each/$sift builtin parity', () => {
       ).toEqual({ b: 2 })
     })
 
-    it('accepts a registered function as the callback', async () => {
-      expect(
-        items(
-          await evalCore('($w := function($a) { $each($a, $string) }; $w(o))', {
+    // 2.x: inside a lambda a builtin reaches $each as a plain object
+    it('throws for a builtin callback, as 2.x did', async () => {
+      for (const callback of ['$string', '$uppercase']) {
+        await expect(
+          evalCore(`($w := function($a) { $each($a, ${callback}) }; $w(o))`, {
             o: { a: 1, b: 2 },
           })
-        )
-      ).toEqual(['1', '2'])
-    })
-
-    it('rejects a wrong-typed registered callback with T0410, as at top level', async () => {
-      await expect(
-        evalCore('($w := function($a) { $each($a, $uppercase) }; $w(o))', {
-          o: { a: 1 },
+        ).rejects.toMatchObject({
+          name: 'TypeError',
+          message: 'func.apply is not a function',
         })
-      ).rejects.toMatchObject({ code: 'T0410' })
+      }
     })
 
     it('works in a nested helper reached through a path step', async () => {

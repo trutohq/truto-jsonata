@@ -1,4 +1,6 @@
 import { isPlainObject } from 'lodash-es'
+import { originalNative } from './mirrorNativeInput'
+import { copyArrayFlags, isHostOwned } from './toHostArg'
 import { unwrapNative } from './unwrapNative'
 
 type Walk = {
@@ -18,7 +20,12 @@ type Walk = {
  * box, so a result survives instanceof, structuredClone and JSON.stringify once
  * it leaves JSONata. Also restore JSONata 2.2 null-prototype objects to ordinary
  * host objects. Cycle-safe and copy-on-write; unchanged 2.0-shaped results pass
- * through untouched. Host Dates are stamped in place, so need no unwrap here.
+ * through untouched. A copy of the caller's value comes back as that value.
+ *
+ * Only arrays and plain objects are walked. A wrapper inside a Map, Set or
+ * class instance stays a wrapper (and such a value fails structuredClone).
+ * JSONata cannot build those, and Truto functions get natives rather than
+ * wrappers (see toHostArg), so only a container the caller made can hold one.
  */
 function deepUnwrapNative<T = unknown>(value: T): T {
   if (!value || typeof value !== 'object') return value
@@ -47,6 +54,10 @@ function deepUnwrapNativeInner(value: unknown, walk: Walk): unknown {
     if (seen === value) walk.backRefs++
     return seen
   }
+  // a view or copy of the caller's value: the caller's value, as 2.0
+  // returned it
+  const original = originalNative(value)
+  if (original) return original
 
   if (Array.isArray(value)) {
     let out: unknown[] | undefined = walk.eager ? [] : undefined
@@ -60,7 +71,11 @@ function deepUnwrapNativeInner(value: unknown, walk: Walk): unknown {
         out.push(next)
       }
     }
-    if (out) walk.seen.set(value, out)
+    if (out) {
+      // keep jsonata's `sequence` and other flags, as the 2.0 result had
+      copyArrayFlags(value, out)
+      walk.seen.set(value, out)
+    }
     return out ?? value
   }
 
@@ -71,15 +86,20 @@ function deepUnwrapNativeInner(value: unknown, walk: Walk): unknown {
   }
   const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null && !isPlainObject(value)) {
-    return value
+    // a stamped copy of the caller's Date or byte view: the original
+    return originalNative(value) ?? value
   }
 
   const record = value as Record<string, unknown>
   // JSONata 2.2 builds expression objects with a null prototype for security.
   // Restore the 2.0 host contract only after evaluation; the evaluator still
   // gets the upstream prototype-pollution protection.
+  // A null-prototype object the caller made comes back as it was, as in 2.0.
+  const hostOwned = proto === null && isHostOwned(value)
+  const fresh = (): Record<string, unknown> =>
+    hostOwned ? Object.create(null) : {}
   const out: Record<string, unknown> | undefined =
-    walk.eager || proto === null ? {} : undefined
+    walk.eager || (proto === null && !hostOwned) ? fresh() : undefined
   walk.seen.set(value, out ?? value)
   const keys = Object.keys(record)
   let next: unknown[] | undefined
@@ -97,7 +117,7 @@ function deepUnwrapNativeInner(value: unknown, walk: Walk): unknown {
   if (!out && !next) {
     return value
   }
-  const copy = out ?? {}
+  const copy = out ?? fresh()
   for (let i = 0; i < keys.length; i++) {
     Object.defineProperty(copy, keys[i], {
       value: next ? next[i] : record[keys[i]],

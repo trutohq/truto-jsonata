@@ -2,6 +2,7 @@ import jsonata from 'jsonata'
 import trutoJsonata from '../index'
 import { registerCoreExtensions } from '../presets/core'
 import { registerDatetimeExtensions } from '../presets/datetime'
+import { unwrapNative } from '../functions/unwrapNative'
 import mappingCases from './fixtures/datetime-mapping-cases.json'
 import { describe, expect, it } from 'vitest'
 
@@ -24,7 +25,9 @@ describe('JSONata 2.2 prototype guards', () => {
   it('blocks .year on Luxon DateTime returned from a raw custom function', async () => {
     const { DateTime } = await import('luxon')
     const expr = jsonata('$fn().year')
-    expr.registerFunction('fn', () => DateTime.fromISO('2024-01-15T00:00:00.000Z'))
+    expr.registerFunction('fn', () =>
+      DateTime.fromISO('2024-01-15T00:00:00.000Z')
+    )
     await expect(expr.evaluate({})).resolves.toBeUndefined()
   })
 
@@ -38,19 +41,47 @@ describe('Luxon forwarding for unified mapping patterns', () => {
   it.each([
     ['toUTC', '$dtFromIso("2024-01-15T00:00:00.000Z").toUTC()', 'object'],
     ['toISO', '$dtFromIso("2024-01-15T00:00:00.000Z").toISO()', 'string'],
-    ['toFormat', '$dtFromIso("2024-01-15T00:00:00.000Z").toFormat("yyyy-MM-dd")', 'string'],
+    [
+      'toFormat',
+      '$dtFromIso("2024-01-15T00:00:00.000Z").toFormat("yyyy-MM-dd")',
+      'string',
+    ],
     ['toMillis', '$dtFromIso("2024-01-15T00:00:00.000Z").toMillis()', 'number'],
-    ['toISODate', '$dtFromFormat("2024-01-15", "yyyy-MM-dd").toISODate()', 'string'],
-    ['toSeconds', '$dtFromFormat("1667313600", "fromSeconds").toSeconds()', 'number'],
-    ['plus+startOf', '$dtFromFormat("2024-01-15", "yyyy-MM-dd").plus({ "days": 1 }).startOf("day").toFormat("yyyy-MM-dd")', 'string'],
-    ['minus', '$dtFromIso("2024-06-15T00:00:00.000Z").minus({ "month": 1 }).toFormat("yyyy-MM")', 'string'],
-    ['endOf', '$dtFromFormat("2024-01-15", "yyyy-MM-dd").endOf("month").toFormat("yyyy-MM-dd")', 'string'],
+    [
+      'toISODate',
+      '$dtFromFormat("2024-01-15", "yyyy-MM-dd").toISODate()',
+      'string',
+    ],
+    [
+      'toSeconds',
+      '$dtFromFormat("1667313600", "fromSeconds").toSeconds()',
+      'number',
+    ],
+    [
+      'plus+startOf',
+      '$dtFromFormat("2024-01-15", "yyyy-MM-dd").plus({ "days": 1 }).startOf("day").toFormat("yyyy-MM-dd")',
+      'string',
+    ],
+    [
+      'minus',
+      '$dtFromIso("2024-06-15T00:00:00.000Z").minus({ "month": 1 }).toFormat("yyyy-MM")',
+      'string',
+    ],
+    [
+      'endOf',
+      '$dtFromFormat("2024-01-15", "yyyy-MM-dd").endOf("month").toFormat("yyyy-MM-dd")',
+      'string',
+    ],
     [
       'diff.toObject.minutes',
       '$dtFromFormat("12:30:00", "hh:mm:ss").diff($dtFromIso("2024-01-15T00:00:00.000Z").startOf("day"), ["minutes"]).toObject().minutes',
       'number',
     ],
-    ['toUTC().toISO()', '$dtFromIso("2024-01-15T00:00:00.000Z").toUTC().toISO()', 'string'],
+    [
+      'toUTC().toISO()',
+      '$dtFromIso("2024-01-15T00:00:00.000Z").toUTC().toISO()',
+      'string',
+    ],
   ] as const)('forwards %s', async (_label, expression, expectType) => {
     const expr = registerDatetimeExtensions(jsonata(expression))
     const result = await expr.evaluate({})
@@ -62,8 +93,10 @@ describe('Luxon forwarding for unified mapping patterns', () => {
     const expr = registerDatetimeExtensions(
       jsonata('$dtFromIso("2024-01-15T00:00:00.000Z").toJSDate()')
     )
+    // a preset gets no output unwrapping: the Date comes back wrapped
     const result = await expr.evaluate({})
-    expect(result).toBeInstanceOf(Date)
+    expect(unwrapNative(result)).toBeInstanceOf(Date)
+    expect((result as Date).toISOString()).toBe('2024-01-15T00:00:00.000Z')
   })
 })
 
@@ -100,8 +133,7 @@ describe('parseUrl JSONata 2.2', () => {
     )
     await expect(
       expr.evaluate({
-        file_url:
-          'https://cdn.example.com/a/b.pdf?mime_type=application%2Fpdf',
+        file_url: 'https://cdn.example.com/a/b.pdf?mime_type=application%2Fpdf',
       })
     ).resolves.toBe('/a/b.pdfapplication/pdf')
   })
@@ -156,10 +188,12 @@ describe('$each null-safety (jsonata 2.2 regression)', () => {
     const result = await obj.evaluate({
       created_at: { gt: '2024-01-01', lt: '2024-12-31' },
     })
-    expect(result).toEqual([
+    // the jsonata `sequence` flag stays on the array, as under 2.0
+    expect([...(result as unknown[])]).toEqual([
       { op: 'GT', val: '2024-01-01' },
       { op: 'LT', val: '2024-12-31' },
     ])
+    expect((result as { sequence?: boolean }).sequence).toBe(true)
   })
 })
 
@@ -191,15 +225,18 @@ describe('$sift null-safety (jsonata 2.2 regression)', () => {
 })
 
 describe('Production unified-mapping datetime snippets', () => {
-  it.each(mappingCases)('$name', async ({ expression, bindings, expectType }) => {
-    const expr = trutoJsonata(expression)
-    const result = await expr.evaluate(bindings)
-    expect(result).toBeDefined()
-    if (expectType === 'object') {
-      expect(typeof result).toBe('object')
-      expect(result).not.toBeNull()
-    } else {
-      expect(typeof result).toBe(expectType)
+  it.each(mappingCases)(
+    '$name',
+    async ({ expression, bindings, expectType }) => {
+      const expr = trutoJsonata(expression)
+      const result = await expr.evaluate(bindings)
+      expect(result).toBeDefined()
+      if (expectType === 'object') {
+        expect(typeof result).toBe('object')
+        expect(result).not.toBeNull()
+      } else {
+        expect(typeof result).toBe(expectType)
+      }
     }
-  })
+  )
 })

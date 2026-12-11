@@ -15,16 +15,16 @@ async function bufferToString(
     const buffer = Buffer.concat(chunks as readonly Uint8Array[])
     return buffer.toString(encoding)
   }
-  const raw = unwrapNative(value)
-  if (raw instanceof Uint8Array || raw instanceof ArrayBuffer) {
-    return Buffer.from(raw as Buffer).toString(encoding)
+  // As in 2.x: the value's own toString(encoding). A Buffer decodes; other
+  // bytes and objects give their default text; null throws.
+  const native = unwrapNative(value) as {
+    toString?(encoding?: string): string
   }
-  if (raw === null || raw === undefined) {
-    throw new Error('Unsupported value type for bufferToString')
+  if (native != null && typeof native.toString !== 'function') {
+    // 2.x's text for a value without toString (a null-prototype object)
+    throw new TypeError('value.toString is not a function')
   }
-  // Anything else: 2.x called value.toString(encoding) (a string comes back
-  // unchanged, an object as '[object Object]', a DateTime as ISO text).
-  return (raw as { toString(encoding?: string): string }).toString(encoding)
+  return (native as { toString(encoding?: string): string }).toString(encoding)
 }
 
 export default bufferToString

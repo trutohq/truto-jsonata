@@ -26,22 +26,11 @@ async function getDataUri(file: unknown, mimeType: string) {
     return `data:${mimeType};base64,${base64Image}`
   }
 
-  // 2.x took any Buffer.from input: bytes, an ArrayBuffer (also the wrapped
-  // one from $jsonToParquet/$getArrayBuffer), an array of byte values or a
-  // string.
-  const raw = unwrapNative(file)
-  if (
-    raw instanceof Uint8Array ||
-    raw instanceof ArrayBuffer ||
-    Array.isArray(raw) ||
-    typeof raw === 'string'
-  ) {
-    const buffer = Buffer.from(raw as Buffer)
-    const base64Image = buffer.toString('base64')
-    return `data:${mimeType};base64,${base64Image}`
-  }
-
-  throw new Error('Unsupported file type for getDataUri')
+  // As in 2.x: anything else goes to Buffer.from, which also gives Node's
+  // own error for input it cannot read.
+  const buffer = Buffer.from(unwrapNative(file) as Buffer)
+  const base64Image = buffer.toString('base64')
+  return `data:${mimeType};base64,${base64Image}`
 }
 
 export default getDataUri
