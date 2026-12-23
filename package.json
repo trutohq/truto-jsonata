@@ -52,7 +52,7 @@
   "license": "MIT",
   "author": "Truto <eng@truto.one>",
   "volta": {
-    "node": "22.12.0",
+    "node": "22.22.0",
     "yarn": "1.22.22"
   },
   "resolutions": {
